@@ -1,0 +1,6 @@
+pg_version: 17
+wal_archive_dir: /var/lib/postgresql/wal-archive
+backup_root: /srv/pgbackup
+repl_user: replicator
+db_host: "{{ hostvars[groups['db'][0]].ansible_host }}"
+backup_host: "{{ hostvars[groups['backup'][0]].ansible_host }}"

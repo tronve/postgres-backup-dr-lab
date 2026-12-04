@@ -3,9 +3,22 @@
   become: true
 
   tasks:
-    - name: rsync 설치
+    - name: PGDG 저장소 설정 도구와 rsync 설치
       ansible.builtin.apt:
-        name: rsync
+        name:
+          - postgresql-common
+          - rsync
+        state: present
+        update_cache: true
+
+    - name: PGDG 저장소 등록
+      ansible.builtin.command: /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+      args:
+        creates: /etc/apt/sources.list.d/pgdg.sources
+
+    - name: PostgreSQL 클라이언트 도구 설치 (서버는 설치하지 않음)
+      ansible.builtin.apt:
+        name: "postgresql-client-{{ pg_version }}"
         state: present
         update_cache: true
 
@@ -22,16 +35,22 @@
         group: pgbackup
         mode: "0700"
       loop:
-        - /srv/pgbackup
-        - /srv/pgbackup/wal-push
+        - "{{ backup_root }}"
+        - "{{ backup_root }}/wal-push"
+        - "{{ backup_root }}/wal-stream"
+        - "{{ backup_root }}/base"
+
+    - name: 복제 계정 비밀번호 파일
+      ansible.builtin.copy:
+        dest: /home/pgbackup/.pgpass
+        owner: pgbackup
+        group: pgbackup
+        mode: "0600"
+        content: "{{ db_host }}:5432:*:{{ repl_user }}:{{ repl_password }}\n"
 
 - name: DB 서버 구성
   hosts: db
   become: true
-  vars:
-    pg_version: 17
-    wal_archive_dir: /var/lib/postgresql/wal-archive
-    backup_host: "{{ hostvars[groups['backup'][0]].ansible_host }}"
 
   tasks:
     - name: PGDG 저장소 설정 도구와 rsync 설치
@@ -100,8 +119,38 @@
         mode: "0644"
         content: |
           archive_mode = on
-          archive_command = 'rsync -a %p pgbackup@{{ backup_host }}:/srv/pgbackup/wal-push/%f'
+          archive_command = 'rsync -a %p pgbackup@{{ backup_host }}:{{ backup_root }}/wal-push/%f'
           archive_timeout = 300
+      notify: PostgreSQL 재시작
+
+    - name: 다른 서버의 접속 받기 (방식 B)
+      ansible.builtin.copy:
+        dest: "/etc/postgresql/{{ pg_version }}/main/conf.d/20-network.conf"
+        owner: postgres
+        group: postgres
+        mode: "0644"
+        content: |
+          listen_addresses = '*'
+      notify: PostgreSQL 재시작
+
+    - name: 복제 전용 계정 만들기 (없을 때만)
+      ansible.builtin.command:
+        chdir: /tmp
+        argv:
+          - runuser
+          - -u
+          - postgres
+          - --
+          - psql
+          - -c
+          - "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{{ repl_user }}') THEN CREATE ROLE {{ repl_user }} LOGIN REPLICATION PASSWORD '{{ repl_password }}'; RAISE NOTICE 'created'; END IF; END $$"
+      register: repl_role
+      changed_when: "'created' in repl_role.stderr"
+
+    - name: 백업 서버의 복제 접속만 허용 (pg_hba.conf)
+      ansible.builtin.lineinfile:
+        path: "/etc/postgresql/{{ pg_version }}/main/pg_hba.conf"
+        line: "host replication {{ repl_user }} {{ backup_host }}/32 scram-sha-256"
       notify: PostgreSQL 재시작
 
   handlers:
@@ -109,3 +158,66 @@
       ansible.builtin.service:
         name: postgresql
         state: restarted
+
+- name: 백업 서버 - WAL 실시간 수신 (방식 B)
+  hosts: backup
+  become: true
+  vars:
+    pg_bin: "/usr/lib/postgresql/{{ pg_version }}/bin"
+    wal_slot: backup1_wal
+
+  tasks:
+    - name: 복제 슬롯 만들기 (없을 때만)
+      ansible.builtin.command:
+        argv:
+          - runuser
+          - -u
+          - pgbackup
+          - --
+          - "{{ pg_bin }}/pg_receivewal"
+          - --create-slot
+          - --if-not-exists
+          - -h
+          - "{{ db_host }}"
+          - -U
+          - "{{ repl_user }}"
+          - -S
+          - "{{ wal_slot }}"
+          - --no-password
+      environment:
+        PGPASSFILE: /home/pgbackup/.pgpass
+      changed_when: false
+
+    - name: pg_receivewal 서비스 정의
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/pg-receivewal.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=PostgreSQL WAL streaming receiver (pg_receivewal)
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          User=pgbackup
+          ExecStart={{ pg_bin }}/pg_receivewal -h {{ db_host }} -U {{ repl_user }} -D {{ backup_root }}/wal-stream -S {{ wal_slot }} --synchronous --no-password
+          Restart=always
+          RestartSec=5
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: pg_receivewal 재시작
+
+    - name: pg_receivewal 실행, 부팅 시 자동 시작
+      ansible.builtin.systemd:
+        name: pg-receivewal
+        state: started
+        enabled: true
+        daemon_reload: true
+
+  handlers:
+    - name: pg_receivewal 재시작
+      ansible.builtin.systemd:
+        name: pg-receivewal
+        state: restarted
+        daemon_reload: true
