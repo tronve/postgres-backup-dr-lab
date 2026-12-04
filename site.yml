@@ -1,14 +1,44 @@
+- name: 백업 서버 구성
+  hosts: backup
+  become: true
+
+  tasks:
+    - name: rsync 설치
+      ansible.builtin.apt:
+        name: rsync
+        state: present
+        update_cache: true
+
+    - name: 백업 전용 계정
+      ansible.builtin.user:
+        name: pgbackup
+        shell: /bin/bash
+
+    - name: 보관 폴더
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: pgbackup
+        group: pgbackup
+        mode: "0700"
+      loop:
+        - /srv/pgbackup
+        - /srv/pgbackup/wal-push
+
 - name: DB 서버 구성
   hosts: db
   become: true
   vars:
     pg_version: 17
     wal_archive_dir: /var/lib/postgresql/wal-archive
+    backup_host: "{{ hostvars[groups['backup'][0]].ansible_host }}"
 
   tasks:
-    - name: PGDG 저장소 설정 도구 설치
+    - name: PGDG 저장소 설정 도구와 rsync 설치
       ansible.builtin.apt:
-        name: postgresql-common
+        name:
+          - postgresql-common
+          - rsync
         state: present
         update_cache: true
 
@@ -29,7 +59,7 @@
         state: started
         enabled: true
 
-    - name: WAL 보관 폴더
+    - name: WAL 보관 폴더 (로컬)
       ansible.builtin.file:
         path: "{{ wal_archive_dir }}"
         state: directory
@@ -37,7 +67,32 @@
         group: postgres
         mode: "0700"
 
-    - name: WAL 아카이빙 설정
+    - name: postgres 계정의 SSH 키 만들기
+      ansible.builtin.user:
+        name: postgres
+        generate_ssh_key: true
+        ssh_key_type: ed25519
+        ssh_key_file: .ssh/id_ed25519
+      register: pg_user
+
+    - name: 그 공개 키를 백업 서버의 pgbackup 계정에 등록
+      ansible.posix.authorized_key:
+        user: pgbackup
+        key: "{{ pg_user.ssh_public_key }}"
+      delegate_to: "{{ groups['backup'][0] }}"
+
+    - name: 백업 서버의 지문 조회
+      ansible.builtin.command: "ssh-keyscan -t ed25519 {{ backup_host }}"
+      register: backup_hostkey
+      changed_when: false
+
+    - name: 백업 서버의 지문 등록
+      ansible.builtin.known_hosts:
+        path: /etc/ssh/ssh_known_hosts
+        name: "{{ backup_host }}"
+        key: "{{ backup_hostkey.stdout }}"
+
+    - name: WAL 아카이빙 설정 (방식 A, rsync로 백업 서버에 전송)
       ansible.builtin.copy:
         dest: "/etc/postgresql/{{ pg_version }}/main/conf.d/10-archive.conf"
         owner: postgres
@@ -45,7 +100,7 @@
         mode: "0644"
         content: |
           archive_mode = on
-          archive_command = 'test ! -f {{ wal_archive_dir }}/%f && cp %p {{ wal_archive_dir }}/%f'
+          archive_command = 'rsync -a %p pgbackup@{{ backup_host }}:/srv/pgbackup/wal-push/%f'
           archive_timeout = 300
       notify: PostgreSQL 재시작
 
