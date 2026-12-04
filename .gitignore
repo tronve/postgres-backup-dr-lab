@@ -1,2 +1,3 @@
 group_vars/all/secret.yml
 files/*.jar
+.DS_Store
