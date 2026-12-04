@@ -106,10 +106,10 @@
       changed_when: false
 
     - name: 백업 서버의 지문 등록
-      ansible.builtin.known_hosts:
-        path: /etc/ssh/ssh_known_hosts
-        name: "{{ backup_host }}"
-        key: "{{ backup_hostkey.stdout }}"
+      ansible.builtin.copy:
+        dest: /etc/ssh/ssh_known_hosts
+        mode: "0644"
+        content: "{{ backup_hostkey.stdout }}\n"
 
     - name: WAL 아카이빙 설정 (방식 A, rsync로 백업 서버에 전송)
       ansible.builtin.copy:
