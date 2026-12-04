@@ -221,3 +221,23 @@
         name: pg-receivewal
         state: restarted
         daemon_reload: true
+
+- name: 백업 서버 - 베이스 백업
+  hosts: backup
+  become: true
+
+  tasks:
+    - name: 베이스 백업 스크립트
+      ansible.builtin.copy:
+        dest: /usr/local/bin/pg-base-backup
+        mode: "0755"
+        content: |
+          #!/usr/bin/env bash
+          # DB 서버에서 베이스 백업을 가져와 {{ backup_root }}/base/base-<시각>/ 에 저장한다.
+          set -euo pipefail
+          NAME="base-$(date +%Y%m%d-%H%M%S)"
+          DEST="{{ backup_root }}/base/$NAME"
+          started=$(date +%s)
+          {{ pg_bin }}/pg_basebackup -h {{ db_host }} -U {{ repl_user }} -D "$DEST" \
+            -Ft -z -X stream -c fast -l "$NAME" --no-password
+          echo "$NAME 완료: $(du -sh "$DEST" | cut -f1), $(( $(date +%s) - started ))초"

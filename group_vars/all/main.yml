@@ -4,3 +4,4 @@ backup_root: /srv/pgbackup
 repl_user: replicator
 db_host: "{{ hostvars[groups['db'][0]].ansible_host }}"
 backup_host: "{{ hostvars[groups['backup'][0]].ansible_host }}"
+pg_bin: "/usr/lib/postgresql/{{ pg_version }}/bin"
