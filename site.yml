@@ -1,0 +1,56 @@
+- name: DB 서버 구성
+  hosts: db
+  become: true
+  vars:
+    pg_version: 17
+    wal_archive_dir: /var/lib/postgresql/wal-archive
+
+  tasks:
+    - name: PGDG 저장소 설정 도구 설치
+      ansible.builtin.apt:
+        name: postgresql-common
+        state: present
+        update_cache: true
+
+    - name: PGDG 저장소 등록
+      ansible.builtin.command: /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+      args:
+        creates: /etc/apt/sources.list.d/pgdg.sources
+
+    - name: PostgreSQL 설치
+      ansible.builtin.apt:
+        name: "postgresql-{{ pg_version }}"
+        state: present
+        update_cache: true
+
+    - name: PostgreSQL 실행, 부팅 시 자동 시작
+      ansible.builtin.service:
+        name: postgresql
+        state: started
+        enabled: true
+
+    - name: WAL 보관 폴더
+      ansible.builtin.file:
+        path: "{{ wal_archive_dir }}"
+        state: directory
+        owner: postgres
+        group: postgres
+        mode: "0700"
+
+    - name: WAL 아카이빙 설정
+      ansible.builtin.copy:
+        dest: "/etc/postgresql/{{ pg_version }}/main/conf.d/10-archive.conf"
+        owner: postgres
+        group: postgres
+        mode: "0644"
+        content: |
+          archive_mode = on
+          archive_command = 'test ! -f {{ wal_archive_dir }}/%f && cp %p {{ wal_archive_dir }}/%f'
+          archive_timeout = 300
+      notify: PostgreSQL 재시작
+
+  handlers:
+    - name: PostgreSQL 재시작
+      ansible.builtin.service:
+        name: postgresql
+        state: restarted
