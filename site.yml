@@ -241,3 +241,153 @@
           {{ pg_bin }}/pg_basebackup -h {{ db_host }} -U {{ repl_user }} -D "$DEST" \
             -Ft -z -X stream -c fast -l "$NAME" --no-password
           echo "$NAME 완료: $(du -sh "$DEST" | cut -f1), $(( $(date +%s) - started ))초"
+
+- name: 백업 서버 - 정기 베이스 백업
+  hosts: backup
+  become: true
+
+  tasks:
+    - name: 베이스 백업 작업 정의 (무엇을)
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/pg-base-backup.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=PostgreSQL base backup (pg_basebackup)
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          Type=oneshot
+          User=pgbackup
+          ExecStart=/usr/local/bin/pg-base-backup
+
+    - name: 베이스 백업 타이머 정의 (언제)
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/pg-base-backup.timer
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Daily PostgreSQL base backup
+
+          [Timer]
+          OnCalendar=*-*-* 03:00:00 Asia/Seoul
+          Persistent=true
+
+          [Install]
+          WantedBy=timers.target
+
+    - name: 타이머 켜기
+      ansible.builtin.systemd:
+        name: pg-base-backup.timer
+        state: started
+        enabled: true
+        daemon_reload: true
+
+- name: 백업 서버 - 청소
+  hosts: backup
+  become: true
+
+  tasks:
+    - name: 청소 스크립트
+      ansible.builtin.copy:
+        dest: /usr/local/bin/pg-backup-prune
+        mode: "0755"
+        content: |
+          #!/usr/bin/env bash
+          # 최근 KEEP개의 베이스 백업만 남기고, 남긴 것 중 가장 오래된 백업보다 앞선 WAL을 지운다.
+          set -euo pipefail
+          KEEP={{ backup_keep }}
+          ROOT={{ backup_root }}
+
+          total=$(ls -1 "$ROOT/base" | wc -l)
+          if [ "$total" -eq 0 ]; then
+            echo "베이스 백업이 없어 아무것도 지우지 않음"
+            exit 0
+          fi
+
+          # 1) 오래된 베이스 백업 삭제
+          ls -1 "$ROOT/base" | sort | head -n -"$KEEP" | while read -r old; do
+            rm -rf "$ROOT/base/$old"
+            echo "베이스 백업 삭제: $old"
+          done
+
+          # 2) 남은 것 중 가장 오래된 백업이 시작된 WAL 파일 이름
+          oldest=$(ls -1 "$ROOT/base" | sort | head -n 1)
+          start=$( (tar -xzOf "$ROOT/base/$oldest/base.tar.gz" --occurrence=1 backup_label 2>/dev/null || true) \
+            | sed -n 's/^START WAL LOCATION.*(file \([0-9A-F]*\))$/\1/p')
+          if [ -z "$start" ]; then
+            echo "시작 WAL을 찾지 못해 WAL은 지우지 않음" >&2
+            exit 1
+          fi
+
+          # 3) 그보다 앞선 WAL 삭제
+          removed=0
+          for dir in "$ROOT/wal-push" "$ROOT/wal-stream"; do
+            for f in "$dir"/*; do
+              [ -e "$f" ] || continue
+              name=$(basename "$f")
+              seg=${name:0:24}
+              if [[ "$seg" =~ ^[0-9A-F]{24}$ && "$seg" < "$start" ]]; then
+                rm -f "$f"
+                removed=$((removed + 1))
+              fi
+            done
+          done
+          echo "기준 백업 $oldest (시작 WAL $start), WAL $removed개 삭제, 베이스 백업 $(ls -1 "$ROOT/base" | wc -l)개 보관"
+
+    - name: 청소 작업 정의
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/pg-backup-prune.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Prune old PostgreSQL base backups and WAL
+
+          [Service]
+          Type=oneshot
+          User=pgbackup
+          ExecStart=/usr/local/bin/pg-backup-prune
+
+    - name: 청소 타이머 정의
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/pg-backup-prune.timer
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Daily prune of PostgreSQL backups
+
+          [Timer]
+          OnCalendar=*-*-* 03:30:00 Asia/Seoul
+          Persistent=true
+
+          [Install]
+          WantedBy=timers.target
+
+    - name: 청소 타이머 켜기
+      ansible.builtin.systemd:
+        name: pg-backup-prune.timer
+        state: started
+        enabled: true
+        daemon_reload: true
+
+- name: DB 서버 - 복제 슬롯 상한
+  hosts: db
+  become: true
+
+  tasks:
+    - name: 슬롯이 붙잡는 WAL의 상한
+      ansible.builtin.copy:
+        dest: "/etc/postgresql/{{ pg_version }}/main/conf.d/30-slot.conf"
+        owner: postgres
+        group: postgres
+        mode: "0644"
+        content: |
+          max_slot_wal_keep_size = 2GB
+      notify: PostgreSQL 설정 다시 읽기
+
+  handlers:
+    - name: PostgreSQL 설정 다시 읽기
+      ansible.builtin.systemd:
+        name: postgresql
+        state: reloaded
