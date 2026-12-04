@@ -6,3 +6,6 @@ db_host: "{{ hostvars[groups['db'][0]].ansible_host }}"
 backup_host: "{{ hostvars[groups['backup'][0]].ansible_host }}"
 pg_bin: "/usr/lib/postgresql/{{ pg_version }}/bin"
 backup_keep: 3
+app_db_name: drimflow
+app_db_user: drimflow
+lab_subnet: 192.168.64.0/24

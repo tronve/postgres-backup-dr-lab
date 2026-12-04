@@ -391,3 +391,127 @@
       ansible.builtin.systemd:
         name: postgresql
         state: reloaded
+
+- name: 앱용 DB와 계정
+  hosts: db
+  become: true
+  tasks:
+    - name: 앱 계정 만들기
+      ansible.builtin.command:
+        argv:
+          - runuser
+          - -u
+          - postgres
+          - --
+          - psql
+          - -c
+          - "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{{ app_db_user }}') THEN CREATE ROLE {{ app_db_user }} LOGIN PASSWORD '{{ app_db_password }}'; RAISE NOTICE 'created'; END IF; END $$;"
+      register: app_role
+      changed_when: "'created' in app_role.stderr"
+
+    - name: 앱 DB 만들기
+      ansible.builtin.shell: |
+        if runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_database WHERE datname = '{{ app_db_name }}'" | grep -q 1; then
+          echo exists
+        else
+          runuser -u postgres -- createdb -O {{ app_db_user }} {{ app_db_name }} && echo created
+        fi
+      register: app_db
+      changed_when: "'created' in app_db.stdout"
+
+    - name: 실습 네트워크에서 앱 계정 접속 허용
+      ansible.builtin.lineinfile:
+        path: /etc/postgresql/{{ pg_version }}/main/pg_hba.conf
+        line: "host {{ app_db_name }} {{ app_db_user }} {{ lab_subnet }} scram-sha-256"
+      notify: 앱 접속 규칙 다시 읽기
+
+  handlers:
+    - name: 앱 접속 규칙 다시 읽기
+      ansible.builtin.service:
+        name: postgresql@{{ pg_version }}-main
+        state: reloaded
+
+- name: 앱 서버 구성
+  hosts: app
+  become: true
+  tasks:
+    - name: Java 21 실행 환경 설치
+      ansible.builtin.apt:
+        name: openjdk-21-jre-headless
+        state: present
+        update_cache: true
+
+    - name: 앱 실행용 사용자
+      ansible.builtin.user:
+        name: drimflow
+        system: true
+        shell: /usr/sbin/nologin
+        create_home: false
+
+    - name: 앱 폴더
+      ansible.builtin.file:
+        path: /opt/drimflow
+        state: directory
+        owner: drimflow
+        group: drimflow
+        mode: "0755"
+
+    - name: 앱 실행 파일 복사
+      ansible.builtin.copy:
+        src: files/drimflow-demo.jar
+        dest: /opt/drimflow/drimflow-demo.jar
+        owner: drimflow
+        group: drimflow
+        mode: "0644"
+      notify: 앱 재시작
+
+    - name: DB 접속 정보
+      ansible.builtin.copy:
+        dest: /etc/drimflow.env
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          DB_HOST={{ db_host }}
+          DB_PORT=5432
+          DB_NAME={{ app_db_name }}
+          DB_USERNAME={{ app_db_user }}
+          DB_PASSWORD={{ app_db_password }}
+      notify: 앱 재시작
+
+    - name: 앱 서비스 등록
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/drimflow.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=DrimFlow demo app
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          User=drimflow
+          WorkingDirectory=/opt/drimflow
+          EnvironmentFile=/etc/drimflow.env
+          ExecStart=/usr/bin/java -jar /opt/drimflow/drimflow-demo.jar
+          SuccessExitStatus=143
+          Restart=on-failure
+          RestartSec=10
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: 앱 재시작
+
+    - name: 앱 서비스 켜기
+      ansible.builtin.systemd:
+        name: drimflow
+        daemon_reload: true
+        enabled: true
+        state: started
+
+  handlers:
+    - name: 앱 재시작
+      ansible.builtin.systemd:
+        name: drimflow
+        daemon_reload: true
+        state: restarted
