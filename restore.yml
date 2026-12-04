@@ -1,0 +1,115 @@
+# 백업 서버의 베이스 백업 + WAL로 DB 서버를 복구한다.
+# 사용법: ansible-playbook restore.yml -K -e wal_source=push    (방식 A의 WAL)
+#         ansible-playbook restore.yml -K -e wal_source=stream  (방식 B의 WAL)
+- name: DB 복구
+  hosts: db
+  become: true
+  vars:
+    pg_data: "/var/lib/postgresql/{{ pg_version }}/main"
+    restore_tmp: /var/lib/postgresql/restore-tmp
+    wal_remote: "pgbackup@{{ backup_host }}:{{ backup_root }}/wal-{{ wal_source }}"
+
+  tasks:
+    - name: wal_source 값 확인
+      ansible.builtin.assert:
+        that: wal_source in ['push', 'stream']
+        fail_msg: "-e wal_source=push 또는 -e wal_source=stream 을 붙여 실행한다"
+
+    - name: 시작 시각 기록
+      ansible.builtin.command: date +%s
+      register: t0
+      changed_when: false
+
+    - name: PostgreSQL 중지
+      ansible.builtin.systemd:
+        name: "postgresql@{{ pg_version }}-main"
+        state: stopped
+
+    - name: 데이터 폴더와 임시 폴더 비우기
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ pg_data }}"
+        - "{{ restore_tmp }}"
+
+    - name: 빈 폴더 만들기
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: postgres
+        group: postgres
+        mode: "0700"
+      loop:
+        - "{{ pg_data }}"
+        - "{{ restore_tmp }}"
+
+    - name: 가장 최근 베이스 백업 이름 찾기
+      ansible.builtin.shell: "ls {{ backup_root }}/base | sort | tail -n 1"
+      delegate_to: "{{ groups['backup'][0] }}"
+      register: base_name
+      changed_when: false
+
+    - name: 베이스 백업을 가져와 풀기
+      ansible.builtin.command:
+        chdir: /tmp
+        argv:
+          - runuser
+          - -u
+          - postgres
+          - --
+          - bash
+          - -c
+          - >-
+            rsync -a pgbackup@{{ backup_host }}:{{ backup_root }}/base/{{ base_name.stdout }}/ {{ restore_tmp }}/
+            && tar -xzf {{ restore_tmp }}/base.tar.gz -C {{ pg_data }}
+            && tar -xzf {{ restore_tmp }}/pg_wal.tar.gz -C {{ pg_data }}/pg_wal
+
+    - name: 복구 설정 (어디서 WAL을 가져올지)
+      ansible.builtin.copy:
+        dest: "{{ pg_data }}/postgresql.auto.conf"
+        owner: postgres
+        group: postgres
+        mode: "0600"
+        content: |
+          restore_command = 'rsync -a {{ wal_remote }}/%f %p || rsync -a {{ wal_remote }}/%f.partial %p'
+          archive_mode = off
+
+    - name: 복구 모드 표시 파일
+      ansible.builtin.file:
+        path: "{{ pg_data }}/recovery.signal"
+        state: touch
+        owner: postgres
+        group: postgres
+        mode: "0600"
+
+    - name: PostgreSQL 시작 (WAL 재생 시작)
+      ansible.builtin.systemd:
+        name: "postgresql@{{ pg_version }}-main"
+        state: started
+
+    - name: 복구가 끝날 때까지 기다리기
+      ansible.builtin.command:
+        chdir: /tmp
+        argv: [runuser, -u, postgres, --, psql, -Atc, "SELECT pg_is_in_recovery()"]
+      register: in_recovery
+      until: in_recovery.stdout == 'f'
+      retries: 120
+      delay: 1
+      changed_when: false
+
+    - name: 끝난 시각 기록
+      ansible.builtin.command: date +%s
+      register: t1
+      changed_when: false
+
+    - name: 살아남은 데이터 세기
+      ansible.builtin.command:
+        chdir: /tmp
+        argv: [runuser, -u, postgres, --, psql, -Atc, "SELECT count(*), max(id), max(ts) FROM rpo_test"]
+      register: survived
+      changed_when: false
+
+    - name: 결과
+      ansible.builtin.debug:
+        msg: "WAL 출처={{ wal_source }} / 베이스 백업={{ base_name.stdout }} / 복구 시간={{ t1.stdout | int - t0.stdout | int }}초 / 줄 수|마지막 id|마지막 시각={{ survived.stdout }}"
