@@ -1,3 +1,21 @@
+- name: 모든 서버 - 시계 동기화
+  hosts: all
+  become: true
+
+  tasks:
+    - name: 시계가 1초 넘게 어긋나면 언제든 한 번에 맞추기
+      ansible.builtin.lineinfile:
+        path: /etc/chrony/chrony.conf
+        regexp: "^makestep"
+        line: makestep 1 -1
+      notify: chrony 재시작
+
+  handlers:
+    - name: chrony 재시작
+      ansible.builtin.systemd:
+        name: chrony
+        state: restarted
+
 - name: 백업 서버 구성
   hosts: backup
   become: true
