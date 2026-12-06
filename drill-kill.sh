@@ -5,6 +5,7 @@
 # 되돌릴 수 없다. db1의 디스크가 사라지며, 남는 것은 백업 서버의 베이스 백업과 WAL뿐이다.
 #
 # 사용법: ./drill-kill.sh  (이어서 ./recover.sh)
+# 알아채는 시간까지 재려면 감시(pg-monitor)의 알림이 온 것을 본 뒤에 ./recover.sh 를 실행한다.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -37,4 +38,4 @@ done
 "$UTMCTL" delete "$VM"
 VMS=$("$UTMCTL" list)
 if grep -q " $VM\$" <<< "$VMS"; then echo "$VM 이 아직 남아 있습니다"; exit 1; fi
-echo "$VM 삭제 완료. 이제 ./recover.sh 를 실행하세요"
+echo "$VM 삭제 완료. 이제 ./recover.sh 를 실행하세요 (알아채는 시간까지 재려면 알림이 온 것을 본 뒤에)"

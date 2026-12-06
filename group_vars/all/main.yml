@@ -22,3 +22,10 @@ drill_order:
   qty: 1
   amount: 1500000
 drill_stock_sql: "SELECT qty FROM sample.stock WHERE sku = '{{ drill_order.sku }}'"
+
+# 감시(files/pg-monitor)가 쓰는 값. 알림을 보낼 웹훅 주소는 secret.yml의 alert_webhook_url에 둔다(없으면 기록 파일에만 남김).
+monitor_interval_sec: 30           # 점검 간격
+monitor_fail_after: 2              # 몇 번 연속 실패하면 알릴지
+monitor_backup_max_age_hours: 26   # 마지막 베이스 백업이 이보다 오래되면 알림 (매일 03:00 백업 + 여유 2시간)
+monitor_clock_max_offset_sec: 5
+monitor_disk_max_percent: 85

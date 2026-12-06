@@ -1,0 +1,249 @@
+#!/usr/bin/env bash
+# pg-monitor: 백업 서버에서 30초마다 도는 점검 (pg-monitor.timer가 실행).
+#
+# 서비스가 "켜져 있다"는 표시와 "실제로 받고 있다"를 따로 본다.
+#   db        DB 서버가 접속을 받는가
+#   receiver  WAL 수신 서비스가 켜져 있는가, 되풀이해 죽지는 않는가
+#   wal       DB가 쓴 WAL을 백업 서버가 실제로 받았는가 (DB에 직접 물어 비교)
+#   backup    마지막으로 완성된 베이스 백업이 너무 오래되지 않았는가
+#   clock     시계가 맞는가 (chrony가 말하는 상태와, 바깥 시계와 직접 비교한 값을 둘 다 본다)
+#   disk      백업 디스크가 차지 않았는가
+#
+# 점검이 FAIL_AFTER번 연속 실패하면 한 번 알리고, 정상으로 돌아오면 한 번 더 알린다.
+# 설정은 /etc/pg-monitor.env (site.yml이 만든다). "pg-monitor --test"는 알림 시험만 보낸다.
+set -uo pipefail
+
+CONF=${PG_MONITOR_CONF:-/etc/pg-monitor.env}
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+
+DB_HOST=${DB_HOST:?DB_HOST가 없음}
+DB_PORT=${DB_PORT:-5432}
+REPL_USER=${REPL_USER:-replicator}
+WAL_SLOT=${WAL_SLOT:-backup1_wal}
+BACKUP_ROOT=${BACKUP_ROOT:-/srv/pgbackup}
+PG_BIN=${PG_BIN:-/usr/lib/postgresql/17/bin}
+RECEIVER_UNIT=${RECEIVER_UNIT:-pg-receivewal}
+STATE_DIR=${STATE_DIR:-/var/lib/pg-monitor}
+FAIL_AFTER=${FAIL_AFTER:-2}
+BACKUP_MAX_AGE_HOURS=${BACKUP_MAX_AGE_HOURS:-26}
+CLOCK_MAX_OFFSET_SEC=${CLOCK_MAX_OFFSET_SEC:-5}
+CLOCK_REFERENCE_URL=${CLOCK_REFERENCE_URL-https://www.google.com/generate_204}
+CLOCK_REFERENCE_EVERY_SEC=${CLOCK_REFERENCE_EVERY_SEC:-300}
+DISK_MAX_PERCENT=${DISK_MAX_PERCENT:-85}
+DAILY_SUMMARY_HOUR=${DAILY_SUMMARY_HOUR-9}
+ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
+
+HOST=$(hostname -s)
+now=$(date +%s)
+summary=""
+changed=0
+mkdir -p "$STATE_DIR"
+
+kst() { TZ=Asia/Seoul date -d "@$1" '+%H:%M:%S'; }
+
+# 알림 한 건. 기록 파일에는 항상 남기고, 웹훅 주소가 있으면 밖으로도 보낸다.
+notify() {
+  local msg=$1 key=text body
+  printf '%s\t%s\t%s\n' "$now" "$(TZ=Asia/Seoul date -d "@$now" '+%F %T KST')" "$msg" >> "$STATE_DIR/events.log"
+  echo "알림: $msg"
+  [ -n "$ALERT_WEBHOOK_URL" ] || return 0
+  case "$ALERT_WEBHOOK_URL" in
+    *discord.com/api/webhooks/*|*discordapp.com/api/webhooks/*) key=content ;;
+  esac
+  body=$(python3 -c 'import json, sys; print(json.dumps({sys.argv[1]: sys.argv[2]}))' "$key" "$msg")
+  curl -fsS -m 10 -H 'Content-Type: application/json' -d "$body" "$ALERT_WEBHOOK_URL" > /dev/null \
+    || echo "알림 전송 실패 (기록 파일에는 남음)" >&2
+}
+
+# report <이름> <표시 이름> <0 정상 | 1 이상> <설명>
+# 상태 파일 한 줄: <OK|PENDING|FAIL> <이 상태가 시작된 시각> <연속 실패 횟수>
+report() {
+  local name=$1 label=$2 bad=$3 detail=$4 f="$STATE_DIR/$1.state"
+  local state=OK since=$now count=0
+  [ -f "$f" ] && read -r state since count < "$f"
+  if [ "$bad" = 0 ]; then
+    if [ "$state" = FAIL ]; then
+      notify "🟢 [$HOST] $label 정상 복귀 ($(( now - since ))초 동안 이상). $detail"
+      changed=1
+    fi
+    echo "OK $now 0" > "$f"
+    summary+=" $name=OK"
+    return
+  fi
+  count=$(( count + 1 ))
+  [ "$state" = OK ] && since=$now && count=1
+  if [ "$state" = FAIL ]; then
+    echo "FAIL $since $count" > "$f"
+  elif [ "$count" -ge "$FAIL_AFTER" ]; then
+    notify "🔴 [$HOST] $label 이상. $detail (첫 실패 $(kst "$since"), ${count}번 연속)"
+    changed=1
+    echo "FAIL $since $count" > "$f"
+  else
+    echo "PENDING $since $count" > "$f"
+    changed=1
+  fi
+  summary+=" $name=FAIL"
+}
+
+# 판정을 내릴 수 없을 때(예: DB가 죽어 물어볼 수 없음)는 상태를 그대로 둔다.
+skip() { summary+=" $1=?"; }
+
+lsn_to_int() { local hi=${1%%/*} lo=${1##*/}; echo $(( (16#$hi << 32) | 16#$lo )); }
+
+db_up=0
+check_db() {
+  local out
+  if out=$("$PG_BIN/pg_isready" -h "$DB_HOST" -p "$DB_PORT" -t 3 2>&1); then
+    db_up=1
+    report db "DB 서버 응답" 0 "$DB_HOST:$DB_PORT 접속 받는 중"
+  else
+    report db "DB 서버 응답" 1 "$DB_HOST:$DB_PORT 가 접속을 받지 않음"
+  fi
+}
+
+check_receiver() {
+  local s n prev
+  s=$(systemctl is-active "$RECEIVER_UNIT" 2>/dev/null)
+  s=${s:-unknown}
+  n=$(systemctl show "$RECEIVER_UNIT" -p NRestarts --value 2>/dev/null)
+  n=${n:-0}
+  prev=$(cat "$STATE_DIR/receiver.restarts" 2>/dev/null || echo "$n")
+  echo "$n" > "$STATE_DIR/receiver.restarts"
+  if [ "$s" != active ]; then
+    report receiver "WAL 수신 서비스" 1 "$RECEIVER_UNIT 서비스 상태가 $s"
+  elif [ "$n" -gt "$prev" ]; then
+    report receiver "WAL 수신 서비스" 1 "$RECEIVER_UNIT 서비스가 저절로 다시 시작됨 (누적 ${n}회)"
+  else
+    report receiver "WAL 수신 서비스" 0 "$RECEIVER_UNIT 서비스 켜져 있음"
+  fi
+}
+
+# DB가 지금까지 쓴 위치와, 백업 서버가 받았다고 DB에 확인해 준 위치(복제 슬롯)를 DB에 직접 물어 비교한다.
+# 서비스가 켜져 있어도 받는 위치가 멈춰 있으면 여기서 잡힌다.
+check_wal() {
+  local out db_lsn slot_lsn lag prev
+  [ "$db_up" = 1 ] || { skip wal; return; }
+  out=$(PGCONNECT_TIMEOUT=3 "$PG_BIN/psql" "host=$DB_HOST port=$DB_PORT user=$REPL_USER replication=true" \
+    -XAtw -c 'IDENTIFY_SYSTEM' -c "READ_REPLICATION_SLOT $WAL_SLOT" 2>/dev/null) || { skip wal; return; }
+  db_lsn=$(sed -n 1p <<< "$out" | cut -d'|' -f3)
+  slot_lsn=$(sed -n 2p <<< "$out" | cut -d'|' -f2)
+  [ -n "$db_lsn" ] || { skip wal; return; }
+  if [ -z "$(sed -n 2p <<< "$out" | cut -d'|' -f1)" ]; then
+    report wal "WAL 실제 수신" 1 "복제 슬롯 $WAL_SLOT 이 DB에 없음"
+    return
+  fi
+  if [ -z "$slot_lsn" ]; then
+    report wal "WAL 실제 수신" 1 "복제 슬롯 $WAL_SLOT 은 있지만 수신이 아직 한 번도 붙지 않음"
+    return
+  fi
+  prev=$(cat "$STATE_DIR/wal.slot_lsn" 2>/dev/null || true)
+  echo "$slot_lsn" > "$STATE_DIR/wal.slot_lsn"
+  lag=$(( $(lsn_to_int "$db_lsn") - $(lsn_to_int "$slot_lsn") ))
+  if [ "$lag" -gt 0 ] && [ "$slot_lsn" = "$prev" ]; then
+    report wal "WAL 실제 수신" 1 "DB가 쓴 WAL 중 ${lag}바이트가 백업 서버에 없고 받은 위치가 $slot_lsn 에서 멈춤 (DB는 $db_lsn)"
+  else
+    report wal "WAL 실제 수신" 0 "받은 위치 $slot_lsn, DB 위치 $db_lsn"
+  fi
+}
+
+check_backup() {
+  local newest age max
+  newest=$(find "$BACKUP_ROOT/base" -maxdepth 1 -type d -name 'base-*' 2>/dev/null | sort | tail -n 1)
+  if [ -z "$newest" ]; then
+    report backup "베이스 백업" 1 "완성된 베이스 백업이 하나도 없음"
+    return
+  fi
+  age=$(( now - $(stat -c %Y "$newest") ))
+  max=$(( BACKUP_MAX_AGE_HOURS * 3600 ))
+  if [ "$age" -gt "$max" ]; then
+    report backup "베이스 백업" 1 "마지막 백업 $(basename "$newest") 이 $(( age / 3600 ))시간 전 (기준 ${BACKUP_MAX_AGE_HOURS}시간)"
+  else
+    report backup "베이스 백업" 0 "마지막 백업 $(basename "$newest"), $(( age / 3600 ))시간 전"
+  fi
+}
+
+# 바깥 서버가 응답에 실어 주는 시각(HTTP Date)과 우리 시계의 차이(초). 음수면 우리 시계가 늦다.
+# chrony는 VM이 멈췄다 깨어난 직후처럼 아직 재 보지 못한 동안에는 "정상"이라고 답하므로 직접 비교한다.
+# 바깥에 5분에 한 번만 묻고 그 사이에는 지난 값을 쓴다. 어긋나 있을 때는 매번 다시 묻는다.
+clock_reference_offset() {
+  local f="$STATE_DIR/clock.ref" at=0 off="" hdr ref
+  [ -n "$CLOCK_REFERENCE_URL" ] || return 0
+  [ -f "$f" ] && read -r at off < "$f"
+  if [ -n "$off" ] && [ "${off#-}" -le "$CLOCK_MAX_OFFSET_SEC" ] \
+     && [ $(( now - at )) -ge 0 ] && [ $(( now - at )) -lt "$CLOCK_REFERENCE_EVERY_SEC" ]; then
+    echo "$off"
+    return 0
+  fi
+  hdr=$(curl -sI -m 5 "$CLOCK_REFERENCE_URL" 2>/dev/null | tr -d '\r' | sed -n 's/^[Dd]ate: //p' | head -n 1)
+  [ -n "$hdr" ] || { rm -f "$f"; return 0; }
+  ref=$(date -d "$hdr" +%s 2>/dev/null) || { rm -f "$f"; return 0; }
+  off=$(( $(date +%s) - ref ))
+  echo "$now $off" > "$f"
+  echo "$off"
+}
+
+check_clock() {
+  local out leap="" off="" ref
+  if out=$(chronyc -n tracking 2>/dev/null); then
+    leap=$(sed -n 's/^Leap status *: *//p' <<< "$out")
+    off=$(awk '/^System time/ { printf "%.1f", $4 }' <<< "$out")
+  fi
+  ref=$(clock_reference_offset)
+  if [ -z "$out" ] && [ -z "$ref" ]; then
+    skip clock   # chrony에도 바깥 시계에도 물어볼 수 없으면 판정하지 않는다
+  elif [ -n "$out" ] && [ "$leap" != Normal ]; then
+    report clock "시계" 1 "chrony가 시간 서버와 맞추지 못하는 중 (${leap:-상태 모름})"
+  elif awk -v o="${off:-0}" -v m="$CLOCK_MAX_OFFSET_SEC" 'BEGIN { exit !(o > m) }'; then
+    report clock "시계" 1 "chrony 기준 ${off}초 어긋남 (기준 ${CLOCK_MAX_OFFSET_SEC}초)"
+  elif [ -n "$ref" ] && [ "${ref#-}" -gt "$CLOCK_MAX_OFFSET_SEC" ]; then
+    if [ "$ref" -lt 0 ]; then
+      report clock "시계" 1 "chrony는 정상이라는데 바깥 시계보다 ${ref#-}초 늦음 (기준 ${CLOCK_MAX_OFFSET_SEC}초)"
+    else
+      report clock "시계" 1 "chrony는 정상이라는데 바깥 시계보다 ${ref}초 빠름 (기준 ${CLOCK_MAX_OFFSET_SEC}초)"
+    fi
+  else
+    report clock "시계" 0 "chrony 기준 차이 ${off:-확인 못 함}초, 바깥 시계와 차이 ${ref:-확인 못 함}초"
+  fi
+}
+
+check_disk() {
+  local pct
+  pct=$(df --output=pcent "$BACKUP_ROOT" 2>/dev/null | tail -n 1 | tr -dc '0-9')
+  [ -n "$pct" ] || { skip disk; return; }
+  if [ "$pct" -gt "$DISK_MAX_PERCENT" ]; then
+    report disk "백업 디스크" 1 "${pct}% 사용 (기준 ${DISK_MAX_PERCENT}%)"
+  else
+    report disk "백업 디스크" 0 "${pct}% 사용"
+  fi
+}
+
+if [ "${1:-}" = --test ]; then
+  notify "🔔 [$HOST] 알림 시험입니다. 이 글이 보이면 알림 경로가 살아 있습니다."
+  exit 0
+fi
+
+check_db
+check_receiver
+check_wal
+check_backup
+check_clock
+check_disk
+
+echo "$(TZ=Asia/Seoul date -d "@$now" '+%F %T KST')$summary" > "$STATE_DIR/last"
+
+# 하루 한 번 요약을 보낸다. 요약이 오지 않는 날은 감시 자체가 멈췄다는 뜻이다.
+if [ -n "$DAILY_SUMMARY_HOUR" ]; then
+  today=$(TZ=Asia/Seoul date -d "@$now" +%F)
+  hour=$(TZ=Asia/Seoul date -d "@$now" +%-H)
+  if [ "$hour" -ge "$DAILY_SUMMARY_HOUR" ] && [ "$(cat "$STATE_DIR/daily" 2>/dev/null)" != "$today" ]; then
+    echo "$today" > "$STATE_DIR/daily"
+    notify "📋 [$HOST] 하루 요약:$summary"
+  fi
+fi
+
+# 평소에는 조용히 있고, 상태가 바뀌었거나 이상이 있을 때만 기록에 한 줄 남긴다.
+if [ "$changed" = 1 ] || [[ "$summary" == *FAIL* ]]; then
+  echo "점검:$summary"
+fi
+exit 0

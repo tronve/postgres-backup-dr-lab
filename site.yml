@@ -435,6 +435,98 @@
         enabled: true
         daemon_reload: true
 
+- name: 백업 서버 - 감시와 알림
+  hosts: backup
+  become: true
+
+  tasks:
+    - name: 알림을 보낼 curl이 있는지 확인
+      ansible.builtin.command: which curl
+      register: curl_check
+      changed_when: false
+      failed_when: false
+
+    - name: curl 설치 (없을 때만)
+      ansible.builtin.apt:
+        name: curl
+        state: present
+        update_cache: true
+      when: curl_check.rc != 0
+
+    # 점검 내용은 files/pg-monitor 맨 위에 적혀 있다. 서비스가 켜져 있다는 표시와 실제로 받고 있는지를 따로 본다.
+    - name: 점검 스크립트
+      ansible.builtin.copy:
+        src: files/pg-monitor
+        dest: /usr/local/bin/pg-monitor
+        mode: "0755"
+
+    - name: 점검 설정 (알림 주소가 들어 있어 pgbackup 계정만 읽음)
+      ansible.builtin.copy:
+        dest: /etc/pg-monitor.env
+        owner: pgbackup
+        group: pgbackup
+        mode: "0600"
+        content: |
+          DB_HOST={{ db_host }}
+          REPL_USER={{ repl_user }}
+          WAL_SLOT={{ wal_slot }}
+          BACKUP_ROOT={{ backup_root }}
+          PG_BIN={{ pg_bin }}
+          FAIL_AFTER={{ monitor_fail_after }}
+          BACKUP_MAX_AGE_HOURS={{ monitor_backup_max_age_hours }}
+          CLOCK_MAX_OFFSET_SEC={{ monitor_clock_max_offset_sec }}
+          DISK_MAX_PERCENT={{ monitor_disk_max_percent }}
+          ALERT_WEBHOOK_URL='{{ alert_webhook_url | default("") }}'
+      no_log: true  # 알림 주소가 화면에 찍히지 않게
+
+    - name: 점검 작업 정의 (무엇을)
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/pg-monitor.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=PostgreSQL backup monitoring checks (pg-monitor)
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          Type=oneshot
+          User=pgbackup
+          StateDirectory=pg-monitor
+          Environment=PGPASSFILE=/home/pgbackup/.pgpass
+          ExecStart=/usr/local/bin/pg-monitor
+
+    - name: 점검 타이머 정의 (언제)
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/pg-monitor.timer
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Run pg-monitor every {{ monitor_interval_sec }} seconds
+
+          [Timer]
+          OnActiveSec=5s
+          OnUnitActiveSec={{ monitor_interval_sec }}s
+          AccuracySec=1s
+
+          [Install]
+          WantedBy=timers.target
+      notify: 점검 타이머 다시 시작
+
+    - name: 점검 타이머 켜기
+      ansible.builtin.systemd:
+        name: pg-monitor.timer
+        state: started
+        enabled: true
+        daemon_reload: true
+
+  handlers:
+    - name: 점검 타이머 다시 시작
+      ansible.builtin.systemd:
+        name: pg-monitor.timer
+        state: restarted
+        daemon_reload: true
+
 - name: DB 서버 - 복제 슬롯 상한
   hosts: db
   become: true
