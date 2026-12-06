@@ -20,16 +20,33 @@
   hosts: backup
   become: true
 
+  vars:
+    needed_packages:
+      - postgresql-common
+      - rsync
+      - "postgresql-client-{{ pg_version }}"
+
   tasks:
+    - name: 필요한 패키지가 이미 있는지 확인
+      ansible.builtin.command: "dpkg-query -W -f '${Status}\\n' {{ needed_packages | join(' ') }}"
+      register: pkg_check
+      changed_when: false
+      failed_when: false
+
+    # 패키지가 이미 다 있으면 외부 저장소에 접속하지 않는다. 저장소가 잠깐 깨져도 구성이 멈추지 않게 하기 위함.
+    - name: 패키지 목록 새로 받기 (빠진 패키지가 있을 때만)
+      ansible.builtin.apt:
+        update_cache: true
+      when: pkg_check.rc != 0 or (pkg_check.stdout_lines | select('ne', 'install ok installed') | list | length > 0)
+
     - name: PGDG 저장소 설정 도구와 rsync 설치
       ansible.builtin.apt:
         name:
           - postgresql-common
           - rsync
         state: present
-        update_cache: true
 
-    - name: PGDG 저장소 등록
+    - name: PGDG 저장소 등록 (등록하면서 패키지 목록도 새로 받음)
       ansible.builtin.command: /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
       args:
         creates: /etc/apt/sources.list.d/pgdg.sources
@@ -38,7 +55,6 @@
       ansible.builtin.apt:
         name: "postgresql-client-{{ pg_version }}"
         state: present
-        update_cache: true
 
     - name: 백업 전용 계정
       ansible.builtin.user:
@@ -70,16 +86,33 @@
   hosts: db
   become: true
 
+  vars:
+    needed_packages:
+      - postgresql-common
+      - rsync
+      - "postgresql-{{ pg_version }}"
+
   tasks:
+    - name: 필요한 패키지가 이미 있는지 확인
+      ansible.builtin.command: "dpkg-query -W -f '${Status}\\n' {{ needed_packages | join(' ') }}"
+      register: pkg_check
+      changed_when: false
+      failed_when: false
+
+    # 템플릿(template.yml)으로 만든 서버는 패키지가 이미 있어 이 단계를 건너뛴다. 복구가 외부 저장소 상태에 걸리지 않는다.
+    - name: 패키지 목록 새로 받기 (빠진 패키지가 있을 때만)
+      ansible.builtin.apt:
+        update_cache: true
+      when: pkg_check.rc != 0 or (pkg_check.stdout_lines | select('ne', 'install ok installed') | list | length > 0)
+
     - name: PGDG 저장소 설정 도구와 rsync 설치
       ansible.builtin.apt:
         name:
           - postgresql-common
           - rsync
         state: present
-        update_cache: true
 
-    - name: PGDG 저장소 등록
+    - name: PGDG 저장소 등록 (등록하면서 패키지 목록도 새로 받음)
       ansible.builtin.command: /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
       args:
         creates: /etc/apt/sources.list.d/pgdg.sources
@@ -88,7 +121,6 @@
       ansible.builtin.apt:
         name: "postgresql-{{ pg_version }}"
         state: present
-        update_cache: true
 
     - name: PostgreSQL 실행, 부팅 시 자동 시작
       ansible.builtin.service:
@@ -116,6 +148,7 @@
       ansible.posix.authorized_key:
         user: pgbackup
         key: "{{ pg_user.ssh_public_key }}"
+        exclusive: true  # 사라진 옛 DB 서버의 키는 지운다
       delegate_to: "{{ groups['backup'][0] }}"
 
     - name: 백업 서버의 지문 조회
@@ -151,6 +184,14 @@
           listen_addresses = '*'
       notify: PostgreSQL 재시작
 
+    - name: PostgreSQL이 접속을 받을 때까지 기다리기 (막 켜진 서버는 아직 시작 중일 수 있음)
+      ansible.builtin.command: "{{ pg_bin }}/pg_isready -q"
+      register: pg_ready
+      until: pg_ready.rc == 0
+      retries: 60
+      delay: 1
+      changed_when: false
+
     - name: 복제 전용 계정 만들기 (없을 때만)
       ansible.builtin.command:
         chdir: /tmp
@@ -180,9 +221,6 @@
 - name: 백업 서버 - WAL 실시간 수신 (방식 B)
   hosts: backup
   become: true
-  vars:
-    pg_bin: "/usr/lib/postgresql/{{ pg_version }}/bin"
-    wal_slot: backup1_wal
 
   tasks:
     - name: 복제 슬롯 만들기 (없을 때만)
@@ -221,6 +259,9 @@
           ExecStart={{ pg_bin }}/pg_receivewal -h {{ db_host }} -U {{ repl_user }} -D {{ backup_root }}/wal-stream -S {{ wal_slot }} --synchronous --no-password
           Restart=always
           RestartSec=5
+          # DB 서버가 응답 없이 사라지면 pg_receivewal은 종료 인사를 기다리느라 멈추지 않는다 (훈련에서 91초 뒤 강제 종료됨).
+          # --synchronous 라 받은 데이터는 이미 디스크에 있으므로 5초만 기다리고 강제 종료해도 잃는 것이 없다.
+          TimeoutStopSec=5
 
           [Install]
           WantedBy=multi-user.target
@@ -252,13 +293,18 @@
         content: |
           #!/usr/bin/env bash
           # DB 서버에서 베이스 백업을 가져와 {{ backup_root }}/base/base-<시각>/ 에 저장한다.
+          # 받는 동안은 숨김 폴더(.tmp-...)에 쓰고, 끝까지 성공했을 때만 base-... 로 이름을 바꾼다.
+          # 그래서 base-* 폴더는 항상 완성된 백업이다. 청소와 복구는 이 이름만 보므로 만들다 만 백업을 집지 않는다.
           set -euo pipefail
+          ROOT="{{ backup_root }}/base"
           NAME="base-$(date +%Y%m%d-%H%M%S)"
-          DEST="{{ backup_root }}/base/$NAME"
+          TMP="$ROOT/.tmp-$NAME"
           started=$(date +%s)
-          {{ pg_bin }}/pg_basebackup -h {{ db_host }} -U {{ repl_user }} -D "$DEST" \
+          rm -rf "$ROOT"/.tmp-*
+          {{ pg_bin }}/pg_basebackup -h {{ db_host }} -U {{ repl_user }} -D "$TMP" \
             -Ft -z -X stream -c fast -l "$NAME" --no-password
-          echo "$NAME 완료: $(du -sh "$DEST" | cut -f1), $(( $(date +%s) - started ))초"
+          mv "$TMP" "$ROOT/$NAME"
+          echo "$NAME 완료: $(du -sh "$ROOT/$NAME" | cut -f1), $(( $(date +%s) - started ))초"
 
 - name: 백업 서버 - 정기 베이스 백업
   hosts: backup
@@ -414,6 +460,14 @@
   hosts: db
   become: true
   tasks:
+    - name: PostgreSQL이 접속을 받을 때까지 기다리기 (앞에서 재시작했을 수 있음)
+      ansible.builtin.command: "{{ pg_bin }}/pg_isready -q"
+      register: pg_ready
+      until: pg_ready.rc == 0
+      retries: 60
+      delay: 1
+      changed_when: false
+
     - name: 앱 계정 만들기
       ansible.builtin.command:
         argv:
@@ -452,12 +506,25 @@
 - name: 앱 서버 구성
   hosts: app
   become: true
+  vars:
+    needed_packages:
+      - openjdk-21-jre-headless
   tasks:
+    - name: 필요한 패키지가 이미 있는지 확인
+      ansible.builtin.command: "dpkg-query -W -f '${Status}\\n' {{ needed_packages | join(' ') }}"
+      register: pkg_check
+      changed_when: false
+      failed_when: false
+
+    - name: 패키지 목록 새로 받기 (빠진 패키지가 있을 때만)
+      ansible.builtin.apt:
+        update_cache: true
+      when: pkg_check.rc != 0 or (pkg_check.stdout_lines | select('ne', 'install ok installed') | list | length > 0)
+
     - name: Java 21 실행 환경 설치
       ansible.builtin.apt:
         name: openjdk-21-jre-headless
         state: present
-        update_cache: true
 
     - name: 앱 실행용 사용자
       ansible.builtin.user:

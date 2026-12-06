@@ -1,0 +1,133 @@
+# 복구(restore.yml)가 끝난 뒤 실행한다.
+# 복구용 설정을 치우고, 새 변경이 다시 백업 서버로 흐르는 것을 확인한 다음에 앱을 붙인다.
+# 순서가 중요하다: 앱이 새 데이터를 쓰기 전에 WAL 수신을 먼저 되살려야, 서비스를 다시 연 순간부터 보호된다.
+# 사용법: ansible-playbook resume.yml
+- name: DB 서버 - 복구용 설정 치우기
+  hosts: db
+  become: true
+
+  tasks:
+    - name: 복구가 끝났는지 확인
+      ansible.builtin.command:
+        chdir: /tmp
+        argv: [runuser, -u, postgres, --, psql, -Atc, "SELECT pg_is_in_recovery()"]
+      register: in_recovery
+      changed_when: false
+      failed_when: in_recovery.stdout != 'f'
+
+    - name: 복구 때 넣은 설정 지우기 (restore_command, archive_mode = off)
+      ansible.builtin.command:
+        chdir: /tmp
+        argv: [runuser, -u, postgres, --, psql, -c, "ALTER SYSTEM RESET ALL"]
+
+    - name: PostgreSQL 재시작 (WAL 아카이빙을 다시 켬. 앱이 붙기 전이라 끊기는 연결이 없음)
+      ansible.builtin.systemd:
+        name: "postgresql@{{ pg_version }}-main"
+        state: restarted
+
+    - name: PostgreSQL이 접속을 받을 때까지 기다리기
+      ansible.builtin.command: "{{ pg_bin }}/pg_isready -q"
+      register: pg_ready
+      until: pg_ready.rc == 0
+      retries: 60
+      delay: 1
+      changed_when: false
+
+    - name: 아카이빙이 다시 켜졌는지 확인
+      ansible.builtin.command:
+        chdir: /tmp
+        argv: [runuser, -u, postgres, --, psql, -Atc, "SHOW archive_mode"]
+      register: archive_mode
+      changed_when: false
+      failed_when: archive_mode.stdout != 'on'
+
+- name: 백업 서버 - WAL 수신 다시 시작
+  hosts: backup
+  become: true
+
+  tasks:
+    # 복제 슬롯은 베이스 백업에 들어 있지 않아, 복구한 DB에는 슬롯이 없다.
+    - name: 복제 슬롯 만들기 (없을 때만)
+      ansible.builtin.command:
+        argv:
+          - runuser
+          - -u
+          - pgbackup
+          - --
+          - "{{ pg_bin }}/pg_receivewal"
+          - --create-slot
+          - --if-not-exists
+          - -h
+          - "{{ db_host }}"
+          - -U
+          - "{{ repl_user }}"
+          - -S
+          - "{{ wal_slot }}"
+          - --no-password
+      environment:
+        PGPASSFILE: /home/pgbackup/.pgpass
+      changed_when: false
+
+    - name: pg_receivewal 시작
+      ansible.builtin.systemd:
+        name: pg-receivewal
+        state: started
+
+- name: DB 서버 - WAL이 실제로 백업 서버로 흐르는지 확인
+  hosts: db
+  become: true
+
+  tasks:
+    # 서비스가 active인 것만으로는 부족하다. DB 쪽에서 수신 프로그램이 붙어 받고 있는지를 본다.
+    - name: pg_receivewal이 streaming 상태가 될 때까지 기다리기
+      ansible.builtin.command:
+        chdir: /tmp
+        argv:
+          - runuser
+          - -u
+          - postgres
+          - --
+          - psql
+          - -Atc
+          - "SELECT count(*) FROM pg_stat_replication WHERE application_name = 'pg_receivewal' AND state = 'streaming'"
+      register: streaming
+      until: streaming.stdout == '1'
+      retries: 60
+      delay: 1
+      changed_when: false
+
+- name: 앱 서버 - 앱 재시작
+  hosts: app
+  become: true
+
+  tasks:
+    - name: 앱 재시작 (새 DB에 다시 접속)
+      ansible.builtin.systemd:
+        name: drimflow
+        state: restarted
+
+- name: DB 서버 - 앱이 실제로 DB에 붙었는지 확인
+  hosts: db
+  become: true
+
+  tasks:
+    - name: 앱 계정의 연결이 생길 때까지 기다리기
+      ansible.builtin.command:
+        chdir: /tmp
+        argv:
+          - runuser
+          - -u
+          - postgres
+          - --
+          - psql
+          - -Atc
+          - "SELECT count(*) FROM pg_stat_activity WHERE datname = '{{ app_db_name }}' AND usename = '{{ app_db_user }}'"
+      register: app_conns
+      until: app_conns.stdout | int > 0
+      retries: 90
+      delay: 1
+      changed_when: false
+
+    - name: 결과
+      ansible.builtin.debug:
+        msg: "WAL 수신 streaming / 아카이빙 {{ archive_mode.stdout }} / 앱 연결 {{ app_conns.stdout }}개"

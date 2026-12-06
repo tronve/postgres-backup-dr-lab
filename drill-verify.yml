@@ -1,0 +1,104 @@
+# 훈련 검증: 복구가 끝나고 앱이 다시 붙은 뒤, 사고 직전에 넣어 둔 주문(.drill-order)이 정확히 한 번 이어지는지 본다.
+#   1. 같은 실행 번호가 여전히 "팀장 승인 대기"이고 재고가 사고 직전 값 그대로인지 (잃은 것도, 미리 반영된 것도 없음)
+#   2. 승인 신호를 202로 받고, 실행이 DONE / APPROVED로 끝나는지
+#   3. 재고 차감 노드가 한 번만 실행됐고 재고가 주문 수량만큼만 줄었는지
+#   4. 같은 승인을 다시 보내면 409로 거절하는지
+# 하나라도 다르면 그 자리에서 실패한다. 본 값은 .drill-result에 한 줄로 남긴다.
+# 사용법: recover.sh가 부른다. 따로 실행하려면 ansible-playbook drill-verify.yml
+- name: 앱 서버 - 승인 대기 주문이 복구 뒤 정확히 한 번 이어지는지 확인
+  hosts: app
+  gather_facts: false
+  vars:
+    drill: "{{ lookup('ansible.builtin.file', playbook_dir + '/.drill-order') | from_json }}"
+    execution_url: "{{ drill_app_url }}/api/executions/{{ drill.executionId }}"
+    approval:
+      nodeId: "{{ drill_wait_node }}"
+      messageName: "{{ drill_message }}"
+      payload:
+        approved: true
+
+  tasks:
+    # 앱은 DB에 먼저 붙고 그 뒤에 요청을 받기 시작하므로, 응답할 때까지 잠깐 기다린다.
+    - name: 복구 뒤 같은 실행 번호 조회
+      ansible.builtin.uri:
+        url: "{{ execution_url }}"
+      register: before
+      until: before.status == 200
+      retries: 60
+      delay: 1
+
+    - name: 여전히 "팀장 승인 대기"인지 확인
+      ansible.builtin.assert:
+        that:
+          - before.json.status == 'WAITING'
+          - before.json.waitingNodeId == drill_wait_node
+        fail_msg: "복구 뒤 실행 상태가 다릅니다: {{ before.json.status }} / {{ before.json.waitingNodeId }}"
+
+    - name: 재고가 사고 직전 값 그대로인지 확인
+      ansible.builtin.command:
+        chdir: /tmp
+        argv: [runuser, -u, postgres, --, psql, -d, "{{ app_db_name }}", -Atc, "{{ drill_stock_sql }}"]
+      delegate_to: "{{ groups['db'][0] }}"
+      become: true
+      register: stock_restored
+      changed_when: false
+      failed_when: stock_restored.rc != 0 or stock_restored.stdout != (drill.stockBefore | string)
+
+    - name: 승인 신호 보내기
+      ansible.builtin.uri:
+        url: "{{ execution_url }}/signal"
+        method: POST
+        body_format: json
+        body: "{{ approval }}"
+        status_code: 202
+
+    - name: 실행이 끝날 때까지 기다리기
+      ansible.builtin.uri:
+        url: "{{ execution_url }}"
+      register: after
+      until: after.json is defined and after.json.status == 'DONE'
+      retries: 30
+      delay: 1
+
+    - name: 지나간 노드 조회
+      ansible.builtin.uri:
+        url: "{{ execution_url }}/nodes"
+      register: nodes
+
+    - name: 결과가 APPROVED이고 재고 차감 노드가 한 번만 실행됐는지 확인
+      ansible.builtin.assert:
+        that:
+          - after.json.output.status == 'APPROVED'
+          - nodes.json | selectattr('nodeId', 'equalto', drill_deduct_node) | list | length == 1
+          - nodes.json | rejectattr('status', 'equalto', 'DONE') | list | length == 0
+
+    - name: 재고가 주문 수량만큼만 줄었는지 확인
+      ansible.builtin.command:
+        chdir: /tmp
+        argv: [runuser, -u, postgres, --, psql, -d, "{{ app_db_name }}", -Atc, "{{ drill_stock_sql }}"]
+      delegate_to: "{{ groups['db'][0] }}"
+      become: true
+      register: stock_after
+      changed_when: false
+      failed_when: stock_after.rc != 0 or stock_after.stdout != ((drill.stockBefore - drill.qty) | string)
+
+    - name: 같은 승인을 다시 보내면 409로 거절하는지 확인
+      ansible.builtin.uri:
+        url: "{{ execution_url }}/signal"
+        method: POST
+        body_format: json
+        body: "{{ approval }}"
+        status_code: 409
+
+    - name: 본 값을 한 줄로 남기기 (.drill-result, recover.sh가 기록 파일에 옮긴다)
+      ansible.builtin.copy:
+        dest: "{{ playbook_dir }}/.drill-result"
+        mode: "0600"
+        content: |
+          검증 통과: 주문 {{ drill.orderId }} / 실행 {{ drill.executionId }} / 복구 직후 WAITING, 승인 뒤 {{ after.json.status }} {{ after.json.output.status }} / 노드 {{ nodes.json | length }}개 (재고 차감 1회) / 재고 {{ drill.stockBefore }} → {{ stock_after.stdout }} / 재전송 409
+      delegate_to: localhost
+      become: false
+
+    - name: 결과
+      ansible.builtin.debug:
+        msg: "{{ lookup('ansible.builtin.file', playbook_dir + '/.drill-result') }}"

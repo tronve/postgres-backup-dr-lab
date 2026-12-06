@@ -1,0 +1,26 @@
+# 복구 뒤 정상화의 마지막 단계: 새 DB 서버에서 베이스 백업을 새로 받는다.
+# 옛 백업과 WAL은 여기서 지우지 않는다. 평소의 청소(pg-backup-prune)가 "완성된 최근 3개"만 남기며 정리한다.
+# 사용법: ansible-playbook rebackup.yml
+- name: 백업 서버 - 새 베이스 백업
+  hosts: backup
+  become: true
+
+  tasks:
+    - name: 베이스 백업 실행 (끝날 때까지 기다림, 실패하면 여기서 멈춤)
+      ansible.builtin.systemd:
+        name: pg-base-backup.service
+        state: started
+
+    - name: 가장 최근 베이스 백업 이름
+      ansible.builtin.shell: "ls -1 {{ backup_root }}/base | sort | tail -n 1"
+      register: newest
+      changed_when: false
+
+    - name: 보관 중인 베이스 백업 수
+      ansible.builtin.shell: "ls -1 {{ backup_root }}/base | wc -l"
+      register: kept
+      changed_when: false
+
+    - name: 결과
+      ansible.builtin.debug:
+        msg: "가장 최근 베이스 백업={{ newest.stdout }} / 보관 {{ kept.stdout | trim }}개"

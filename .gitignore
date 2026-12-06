@@ -1,3 +1,6 @@
 group_vars/all/secret.yml
 files/*.jar
 .DS_Store
+.drill-t0
+.drill-order
+.drill-result

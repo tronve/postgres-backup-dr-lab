@@ -1,0 +1,97 @@
+# 훈련 준비: 사고 직전 상태를 만든다. drill-kill.sh가 VM을 지우기 직전에 부른다.
+#   1. 백업 서버에 완성된 베이스 백업이 있는지 본다. 없으면 복구할 것이 없으므로 여기서 멈춘다.
+#   2. 150만 원 주문을 넣어 흐름이 "팀장 승인 대기"에서 멈추게 한다.
+#   3. 그 주문이 담긴 WAL을 백업 서버가 받아 디스크에 쓴 것을 확인한다.
+#   4. 실행 번호와 그때의 재고를 .drill-order에 적는다. 복구 뒤 drill-verify.yml이 이 값과 비교한다.
+# 사용법: ansible-playbook drill-order.yml
+- name: 백업 서버 - 복구에 쓸 백업이 있는지 확인
+  hosts: backup
+  become: true
+  gather_facts: false
+
+  tasks:
+    # base-* 폴더는 백업이 성공해야만 생긴다 (받는 동안은 숨김 폴더 .tmp-*).
+    - name: 완성된 베이스 백업 수
+      ansible.builtin.shell: "ls -1 {{ backup_root }}/base | grep -c '^base-' || true"
+      register: bases
+      changed_when: false
+      failed_when: bases.stdout | int < 1
+
+- name: 앱 서버 - 승인 대기 주문 넣기
+  hosts: app
+  gather_facts: false
+
+  tasks:
+    - name: 주문 번호 정하기 (훈련마다 다른 번호)
+      ansible.builtin.set_fact:
+        drill_order_id: "ORD-DRILL-{{ lookup('ansible.builtin.pipe', 'date +%Y%m%d-%H%M%S') }}"
+
+    - name: 150만 원 주문 넣기 (100만 원 이상이면 팀장 승인을 기다린다)
+      ansible.builtin.uri:
+        url: "{{ drill_app_url }}/run/{{ drill_flow }}"
+        method: POST
+        body_format: json
+        body: "{{ drill_order | combine({'orderId': drill_order_id}) }}"
+        status_code: 202
+      register: run
+
+    - name: 흐름이 "팀장 승인 대기"에서 멈출 때까지 기다리기
+      ansible.builtin.uri:
+        url: "{{ drill_app_url }}/api/executions/{{ run.json.executionId }}"
+      register: execution
+      until: execution.json is defined and execution.json.status == 'WAITING' and execution.json.waitingNodeId == drill_wait_node
+      retries: 30
+      delay: 1
+
+    - name: 지금 재고 (사고 직전 값)
+      ansible.builtin.command:
+        chdir: /tmp
+        argv: [runuser, -u, postgres, --, psql, -d, "{{ app_db_name }}", -Atc, "{{ drill_stock_sql }}"]
+      delegate_to: "{{ groups['db'][0] }}"
+      become: true
+      register: stock
+      changed_when: false
+      failed_when: stock.rc != 0 or stock.stdout is not match('^[0-9]+$')
+
+    - name: 주문까지 담긴 WAL 위치
+      ansible.builtin.command:
+        chdir: /tmp
+        argv: [runuser, -u, postgres, --, psql, -Atc, "SELECT pg_current_wal_flush_lsn()"]
+      delegate_to: "{{ groups['db'][0] }}"
+      become: true
+      register: lsn
+      changed_when: false
+
+    # 이 확인이 없으면 "주문 직후 사고"에서 주문이 백업에 닿기 전에 서버가 사라질 수 있다.
+    # 그 경우는 복구 절차가 아니라 손실 구간을 재는 다른 실험(부하 중 사고)의 몫이다.
+    - name: 그 위치까지 백업 서버가 받아 디스크에 쓸 때까지 기다리기
+      ansible.builtin.command:
+        chdir: /tmp
+        argv:
+          - runuser
+          - -u
+          - postgres
+          - --
+          - psql
+          - -Atc
+          - "SELECT count(*) FROM pg_stat_replication WHERE application_name = 'pg_receivewal' AND state = 'streaming' AND flush_lsn >= '{{ lsn.stdout }}'::pg_lsn"
+      delegate_to: "{{ groups['db'][0] }}"
+      become: true
+      register: arrived
+      until: arrived.stdout == '1'
+      retries: 30
+      delay: 1
+      changed_when: false
+
+    - name: 실행 번호와 재고를 적어 두기 (.drill-order)
+      ansible.builtin.copy:
+        dest: "{{ playbook_dir }}/.drill-order"
+        mode: "0600"
+        content: |
+          {{ {'executionId': run.json.executionId, 'orderId': drill_order_id, 'qty': drill_order.qty, 'stockBefore': stock.stdout | int, 'walLsn': lsn.stdout} | to_json }}
+      delegate_to: localhost
+      become: false
+
+    - name: 결과
+      ansible.builtin.debug:
+        msg: "주문 {{ drill_order_id }} / 실행 {{ run.json.executionId }} / 상태 {{ execution.json.status }} ({{ execution.json.waitingNodeId }}) / 재고 {{ stock.stdout }} / WAL {{ lsn.stdout }} 까지 백업 서버 도착"

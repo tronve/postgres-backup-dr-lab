@@ -6,6 +6,19 @@ db_host: "{{ hostvars[groups['db'][0]].ansible_host }}"
 backup_host: "{{ hostvars[groups['backup'][0]].ansible_host }}"
 pg_bin: "/usr/lib/postgresql/{{ pg_version }}/bin"
 backup_keep: 3
+wal_slot: backup1_wal
 app_db_name: drimflow
 app_db_user: drimflow
 lab_subnet: 192.168.64.0/24
+
+# 훈련(drill-order.yml, drill-verify.yml)이 쓰는 값. 2026-12-04 수동 훈련에서 쓴 주문과 같은 조건이다.
+drill_app_url: http://localhost:8080/wf
+drill_flow: order-demo
+drill_wait_node: n_wait
+drill_deduct_node: n_deduct
+drill_message: order-approval
+drill_order:
+  sku: SKU-1001
+  qty: 1
+  amount: 1500000
+drill_stock_sql: "SELECT qty FROM sample.stock WHERE sku = '{{ drill_order.sku }}'"
