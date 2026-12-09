@@ -1,0 +1,91 @@
+# 파일 설명과 사용법
+
+[README](../README.md)에서 줄인 내용의 전체입니다.
+
+## 파일
+
+| 파일 | 내용 |
+| --- | --- |
+| `inventory.ini` | 서버 목록 (그룹 `db`, `backup`, `app`) |
+| `group_vars/all/main.yml` | 공통 변수 (버전, 경로, 보관 개수) |
+| `group_vars/all/secret.yml` | 복제 계정과 앱 계정 비밀번호, 서버의 sudo 비밀번호, 알림 웹훅 주소. Git에 올리지 않음 (`.gitignore`) |
+| `files/drimflow-demo.jar` | 앱 실행 파일. 따로 빌드해서 넣으며 Git에 올리지 않음 |
+| `files/pg-monitor` | 백업 서버에서 30초마다 도는 점검. 이상이 이어지면 웹훅으로 알림 |
+| `site.yml` | 세 서버의 전체 구성 |
+| `restore.yml` | 백업 서버의 베이스 백업과 WAL로 DB 서버 복구 |
+| `template.yml` | DB 서버 견본 VM 만들기 (PostgreSQL 패키지, 시계 설정, 고정 IP만. 구성과 데이터는 넣지 않음) |
+| `recover.sh` | DB 서버가 사라졌을 때의 복구 전체를 순서대로 실행하고 구간별 시간을 기록 |
+| `resume.yml` | 복구 뒤 WAL 수신을 되살리고, 실제로 흐르는 것을 확인한 다음 앱 재시작 |
+| `rebackup.yml` | 복구한 서버에서 새 베이스 백업 받기 |
+| `drill-kill.sh` | 훈련용 사고. 승인 대기 주문을 넣고 db1 VM을 강제 종료한 뒤 삭제 |
+| `drill-order.yml`, `drill-verify.yml` | 훈련용 주문 넣기, 그 주문이 복구 뒤 정확히 한 번 이어지는지 확인 |
+| `drills/` | 훈련 기록. 한 번 실행할 때마다 구간별 시간과 확인 결과가 파일 하나로 남음 |
+
+`site.yml`이 만드는 것:
+
+1. 모든 서버: 시계가 1초 넘게 어긋나면 언제든 한 번에 맞추는 설정 (chrony)
+2. 백업 서버: 도구 설치, `pgbackup` 계정, 보관 폴더, `.pgpass`
+3. DB 서버: PostgreSQL 17, 방식 A(rsync 아카이빙), 방식 B용 접속 허용과 복제 계정
+4. 백업 서버: 복제 슬롯과 `pg_receivewal` 서비스 (방식 B)
+5. 백업 서버: 베이스 백업 스크립트와 매일 03:00 타이머
+6. 백업 서버: 청소 스크립트와 매일 03:30 타이머 (최근 3개 보관, 그보다 앞선 WAL 삭제)
+7. 백업 서버: 점검 스크립트 `pg-monitor`와 30초 타이머, 알림 설정
+8. DB 서버: 복제 슬롯이 붙잡는 WAL 상한 2GB
+9. DB 서버: 앱 전용 DB와 계정, VM 네트워크에서의 접속 허용
+10. 앱 서버: Java 21, 실행 전용 사용자, 실행 파일, DB 접속 정보, systemd 서비스
+
+## 사용법
+
+준비: VM 3대에 Ubuntu Server 설치, 고정 IP, Mac의 SSH 공개 키 등록. `inventory.ini`의 주소와 사용자를 환경에 맞게 수정. 앱 실행 파일은 [DrimFlow](https://github.com/Drimsys-Workflow-Team5/drimflow) 저장소의 `backend`에서 `./gradlew :drimflow-demo:bootJar -x test`로 만들어 `files/drimflow-demo.jar`로 복사.
+
+```bash
+# 비밀번호 만들기 (한 번만)
+printf 'repl_password: "%s"\n' "$(openssl rand -hex 16)" > group_vars/all/secret.yml
+printf 'app_db_password: "%s"\n' "$(openssl rand -hex 16)" >> group_vars/all/secret.yml
+
+ansible all -m ping              # 연결 확인
+ansible-playbook site.yml -K     # 전체 구성 (-K: sudo 비밀번호 입력)
+```
+
+sudo 비밀번호를 매번 묻지 않게 하려면 `group_vars/all/secret.yml`에 `ansible_become_password: "..."` 한 줄을 직접 추가합니다. 그러면 `-K`를 빼도 됩니다. `recover.sh`는 중간에 멈추지 않아야 하므로 이 줄이 있어야 실행됩니다.
+
+알림을 받으려면 같은 파일에 `alert_webhook_url: "..."`(Discord나 Slack의 웹훅 주소) 한 줄을 추가하고 `ansible-playbook site.yml --limit backup`을 실행합니다. 주소가 없으면 점검 결과는 백업 서버의 기록(`/var/lib/pg-monitor/events.log`)에만 남습니다.
+
+데이터 복구만 따로 실행:
+
+```bash
+ansible-playbook restore.yml -K -e wal_source=stream   # 방식 B의 WAL로 복구
+ansible-playbook restore.yml -K -e wal_source=push     # 방식 A의 WAL로 복구
+```
+
+DB 서버가 통째로 사라졌을 때:
+
+```bash
+./recover.sh
+```
+
+`recover.sh`가 하는 일:
+
+1. 백업 서버의 WAL 수신 중지 (복구가 끝날 때까지 보관 폴더를 건드리지 않게)
+2. 견본 VM `db1-template`을 복제해 새 db1을 켜고 SSH 접속 확인
+3. `site.yml --limit db`로 서버 구성
+4. `restore.yml -e wal_source=stream`으로 데이터 복구
+5. `resume.yml`: 복구용 설정 정리, 복제 슬롯 다시 만들기, WAL 수신 재개와 확인, 그다음 앱 재시작
+6. 훈련이면 `drill-verify.yml`로 주문 확인 (여기까지가 서비스 재개)
+7. `rebackup.yml`로 새 베이스 백업 (여기까지가 정상화)
+
+견본 VM은 한 번 만들어 꺼 둡니다. UTM에서 `db1-template`이라는 이름으로 Ubuntu Server를 새로 설치하고 SSH 공개 키를 등록한 뒤:
+
+```bash
+ansible-playbook template.yml -K -i "<설치 직후의 임시 IP>," -u <사용자> --private-key <SSH 키>
+```
+
+훈련 (db1 VM을 실제로 지웁니다):
+
+```bash
+./drill-kill.sh && ./recover.sh
+```
+
+알아채는 시간까지 재려면 `./drill-kill.sh`만 실행하고, 알림이 온 것을 본 뒤에 `./recover.sh`를 실행합니다.
+
+손으로 하던 예전 순서는 태그 `drill-1-manual`의 README에 있습니다.
