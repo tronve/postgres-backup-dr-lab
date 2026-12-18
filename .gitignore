@@ -4,3 +4,4 @@ files/*.jar
 .drill-t0
 .drill-order
 .drill-result
+secrets/

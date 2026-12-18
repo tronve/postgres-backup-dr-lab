@@ -105,19 +105,35 @@ mark "새 베이스 백업"
 END2=$(date +%s)
 echo "끝 2 (정상화): 누적 $((END2 - T0))초" | tee -a "$LOG"
 
-# 훈련이면, 사고 뒤 감시(pg-monitor)가 언제 알렸는지를 백업 서버의 기록에서 읽어 덧붙인다.
-# 사고 시각은 이 Mac의 시계, 알림 시각은 백업 서버의 시계라 두 시계의 차이(보통 1초 안쪽)만큼 오차가 있다.
+# 훈련이면, 사고 뒤 두 감시(백업 서버의 pg-monitor, 감시 서버의 Alertmanager)가 언제 알렸는지를 각 서버의 기록에서 읽어 덧붙인다.
+# 사고 시각은 이 Mac의 시계, 알림 시각은 각 서버의 시계라 시계 차이(보통 1초 안쪽)만큼 오차가 있다.
 if [ -f .drill-t0 ]; then
   EVENTS=$(ansible backup -m ansible.builtin.command -a "cat /var/lib/pg-monitor/events.log" 2>/dev/null || true)
   ALERT=$(awk -F'\t' -v t0="$T0" '$1 ~ /^[0-9]+$/ && $1 >= t0 && $3 ~ /DB 서버 응답 이상/ { print $1; exit }' <<< "$EVENTS")
   if [ -z "$ALERT" ]; then
-    echo "감지: 알림 기록 없음 (알림이 가기 전에 복구가 끝났거나 감시가 깔려 있지 않음)" | tee -a "$LOG"
+    echo "감지(pg-monitor): 알림 기록 없음 (알림이 가기 전에 복구가 끝났거나 감시가 깔려 있지 않음)" | tee -a "$LOG"
   elif [ "$ALERT" -le "$NOW" ]; then
-    echo "감지: 사고 $((ALERT - T0))초 뒤 알림, 알림 $((NOW - ALERT))초 뒤 복구 시작" | tee -a "$LOG"
+    echo "감지(pg-monitor): 사고 $((ALERT - T0))초 뒤 알림, 알림 $((NOW - ALERT))초 뒤 복구 시작" | tee -a "$LOG"
   else
-    echo "감지: 사고 $((ALERT - T0))초 뒤 알림 (복구를 알림보다 먼저 시작함)" | tee -a "$LOG"
+    echo "감지(pg-monitor): 사고 $((ALERT - T0))초 뒤 알림 (복구를 알림보다 먼저 시작함)" | tee -a "$LOG"
   fi
   awk -F'\t' -v t0="$T0" '$1 ~ /^[0-9]+$/ && $1 >= t0 { printf "  사고 %d초 뒤 알림: %s\n", $1 - t0, $3 }' <<< "$EVENTS" | tee -a "$LOG"
+
+  # 감시 서버(Prometheus + Alertmanager)가 Discord로 "DB 서버 응답 없음"을 실제로 보낸 시각. Alertmanager 기록의 "Notify success"에서 읽는다.
+  # 시각은 감시 서버의 시계 기준이다.
+  if grep -q '^\[monitor\]' inventory.ini; then
+    AMLOG=$(ansible monitor -b -m ansible.builtin.command -a "journalctl -u prometheus-alertmanager --since @$T0 -o short-unix --no-pager" 2>/dev/null || true)
+    AM_ALERT=$(awk '$1 ~ /^[0-9]+\.[0-9]+$/ && /Notify success/ && /DBDown\[[^]]*\]\[active\]/ { split($1, t, "."); print t[1]; exit }' <<< "$AMLOG")
+    AM_OK=$(awk '$1 ~ /^[0-9]+\.[0-9]+$/ && /Notify success/ && /DBDown\[[^]]*\]\[resolved\]/ { split($1, t, "."); print t[1]; exit }' <<< "$AMLOG")
+    if [ -z "$AM_ALERT" ]; then
+      echo "감지(감시 서버): 알림 기록 없음 (알림이 가기 전에 복구가 끝났거나 감시 서버에 닿지 못함)" | tee -a "$LOG"
+    elif [ "$AM_ALERT" -le "$NOW" ]; then
+      echo "감지(감시 서버): 사고 $((AM_ALERT - T0))초 뒤 알림, 알림 $((NOW - AM_ALERT))초 뒤 복구 시작" | tee -a "$LOG"
+    else
+      echo "감지(감시 서버): 사고 $((AM_ALERT - T0))초 뒤 알림 (복구를 알림보다 먼저 시작함)" | tee -a "$LOG"
+    fi
+    [ -z "$AM_OK" ] || echo "  사고 $((AM_OK - T0))초 뒤 정상 복귀 알림 (감시 서버)" | tee -a "$LOG"
+  fi
 fi
 
 rm -f .drill-t0 .drill-order .drill-result

@@ -34,6 +34,12 @@
         state: present
         update_cache: true
 
+    - name: node_exporter 설치 (복구 때 내려받지 않도록 미리 넣어 둠, 딸린 수집 타이머들은 빼고)
+      ansible.builtin.apt:
+        name: prometheus-node-exporter
+        state: present
+        install_recommends: false
+
     - name: cloud-init이 네트워크 설정을 다시 만들지 않게 하기
       ansible.builtin.copy:
         dest: /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg

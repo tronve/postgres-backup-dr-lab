@@ -1,0 +1,83 @@
+# site.yml이 만든다. 손으로 고치지 말고 templates/alert-rules.yml.j2를 고칠 것.
+# 알림 설명(annotations)은 Discord에 그대로 나간다.
+groups:
+  - name: db
+    rules:
+      # exporter가 DB에 접속하지 못하면 pg_up이 0, exporter 응답이 늦으면 수집 자체가 실패(up 0)한다. 둘 다 "DB 응답 없음"으로 본다.
+      - alert: DBDown
+        expr: pg_up{job="postgres"} == 0 or up{job="postgres"} == 0
+        for: {{ prom_db_down_for_sec }}s
+        labels:
+          severity: critical
+        annotations:
+          summary: "[{% raw %}{{ $labels.server }}{% endraw %}] DB 서버 응답 없음"
+          description: "감시 서버에서 DB에 접속하지 못한 지 {{ prom_db_down_for_sec }}초가 넘었습니다."
+
+      - alert: WalSlotInactive
+        expr: pg_replication_slot_slot_is_active{slot_name="{{ wal_slot }}"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "[{% raw %}{{ $labels.server }}{% endraw %}] WAL 수신이 복제 슬롯에 붙어 있지 않음"
+          description: "백업 서버의 pg_receivewal이 슬롯 {{ wal_slot }}에 1분 넘게 접속하지 않았습니다. 이 동안 쓴 데이터는 백업 서버에 없습니다."
+
+      - alert: WalSlotMissing
+        expr: pg_up{job="postgres"} == 1 unless on(server) pg_replication_slot_slot_is_active{slot_name="{{ wal_slot }}"}
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "[{% raw %}{{ $labels.server }}{% endraw %}] 복제 슬롯 {{ wal_slot }} 없음"
+          description: "DB는 응답하는데 백업 서버가 쓰는 복제 슬롯이 없습니다."
+
+  - name: servers
+    rules:
+      - alert: InstanceDown
+        expr: up{job="node"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "[{% raw %}{{ $labels.server }}{% endraw %}] 서버 응답 없음"
+          description: "node_exporter에서 30초 넘게 지표를 받지 못했습니다."
+
+      - alert: DiskAlmostFull
+        expr: (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}) * 100 > {{ monitor_disk_max_percent }}
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "[{% raw %}{{ $labels.server }}{% endraw %}] 디스크 {{ monitor_disk_max_percent }}% 넘음"
+          description: "{% raw %}{{ $labels.mountpoint }} 사용률 {{ $value | printf \"%.0f\" }}%{% endraw %}"
+
+      # 감시 서버가 지표를 받은 시각과 그 서버가 적어 보낸 자기 시각을 비교한다. VM이 잠들었다 깨면 여기서 잡힌다.
+      - alert: ClockSkew
+        expr: abs(timestamp(node_time_seconds) - node_time_seconds) > {{ monitor_clock_max_offset_sec }}
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "[{% raw %}{{ $labels.server }}{% endraw %}] 시계가 감시 서버와 {{ monitor_clock_max_offset_sec }}초 넘게 다름"
+          description: "{% raw %}차이 {{ $value | printf \"%.1f\" }}초{% endraw %}"
+
+  - name: backup
+    rules:
+      # 백업 서버의 pg-monitor가 30초마다 지표 파일을 새로 쓴다. 이게 멈추면 백업 서버 쪽 감시가 멈춘 것이다.
+      - alert: PgMonitorStopped
+        expr: time() - pg_monitor_last_run_timestamp_seconds{server="{{ groups['backup'][0] }}"} > 120 or absent(pg_monitor_last_run_timestamp_seconds{server="{{ groups['backup'][0] }}"})
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "[{{ groups['backup'][0] }}] pg-monitor 점검이 멈춤"
+          description: "백업 서버의 점검이 2분 넘게 결과를 쓰지 않았습니다. 백업 서버나 점검 타이머를 확인하세요."
+
+      - alert: BaseBackupTooOld
+        expr: time() - pg_monitor_newest_base_backup_timestamp_seconds > {{ monitor_backup_max_age_hours }} * 3600
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "[{% raw %}{{ $labels.server }}{% endraw %}] 베이스 백업이 {{ monitor_backup_max_age_hours }}시간 넘게 없음"
+          description: "{% raw %}마지막 백업이 {{ $value | humanizeDuration }} 전{% endraw %}"

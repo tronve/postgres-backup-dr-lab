@@ -16,6 +16,42 @@
         name: chrony
         state: restarted
 
+- name: 모든 서버 - 지표 내보내기 (node_exporter)
+  hosts: all
+  become: true
+
+  tasks:
+    - name: node_exporter가 이미 있는지 확인
+      ansible.builtin.command: "dpkg-query -W -f '${Status}' prometheus-node-exporter"
+      register: ne_check
+      changed_when: false
+      failed_when: false
+
+    # node_exporter는 Ubuntu 저장소에 있다. 다른 저장소(PGDG 등)의 목록 받기가 실패해도 설치는 되므로 그 실패로 멈추지 않는다.
+    # 2026-12-18 실제로 PGDG 미러가 동기화 중이라 목록 크기가 맞지 않아 멈춘 적이 있다.
+    - name: 패키지 목록 새로 받기 (없을 때만, 일부 저장소 실패는 무시)
+      ansible.builtin.command: apt-get update
+      register: ne_apt_update
+      changed_when: false
+      failed_when: false
+      when: ne_check.stdout != 'install ok installed'
+
+    # DB 서버는 견본 VM(template.yml)에 미리 넣어 두어, 복구 때 이 단계가 외부 저장소에 접속하지 않는다.
+    # 오래 꺼져 있던 서버는 켜자마자 자동 보안 업데이트(unattended-upgrades)가 돌며 잠금을 쥐고 있으니 최대 10분 기다린다.
+    - name: node_exporter 설치 (없을 때만, 딸린 수집 타이머들은 빼고)
+      ansible.builtin.apt:
+        name: prometheus-node-exporter
+        state: present
+        install_recommends: false
+        lock_timeout: 600
+      when: ne_check.stdout != 'install ok installed'
+
+    - name: node_exporter 실행, 부팅 시 자동 시작
+      ansible.builtin.systemd:
+        name: prometheus-node-exporter
+        state: started
+        enabled: true
+
 - name: 백업 서버 구성
   hosts: backup
   become: true
@@ -477,6 +513,7 @@
           CLOCK_MAX_OFFSET_SEC={{ monitor_clock_max_offset_sec }}
           DISK_MAX_PERCENT={{ monitor_disk_max_percent }}
           ALERT_WEBHOOK_URL='{{ alert_webhook_url | default("") }}'
+          MONITOR_HOST={{ monitor_host }}
       no_log: true  # 알림 주소가 화면에 찍히지 않게
 
     - name: 점검 작업 정의 (무엇을)
@@ -512,6 +549,15 @@
           [Install]
           WantedBy=timers.target
       notify: 점검 타이머 다시 시작
+
+    # pg-monitor가 쓰는 지표 파일을 node_exporter가 읽게 연결한다. 감시 서버는 이걸로 pg-monitor가 멈췄는지 안다.
+    - name: 점검 결과 지표를 node_exporter에 연결
+      ansible.builtin.file:
+        src: /var/lib/pg-monitor/metrics.prom
+        dest: /var/lib/prometheus/node-exporter/pg_monitor.prom
+        state: link
+        force: true
+        follow: false
 
     - name: 점검 타이머 켜기
       ansible.builtin.systemd:
@@ -591,6 +637,38 @@
 
   handlers:
     - name: 앱 접속 규칙 다시 읽기
+      ansible.builtin.service:
+        name: postgresql@{{ pg_version }}-main
+        state: reloaded
+
+- name: DB 서버 - 감시용 계정
+  hosts: db
+  become: true
+
+  tasks:
+    # 계정은 데이터와 함께 백업되므로, 복구한 DB에는 이미 있다. 접속 규칙(pg_hba.conf)은 데이터 밖이라 매번 넣는다.
+    - name: 감시용 계정 만들기 (없을 때만, 읽기 전용 감시 권한 pg_monitor)
+      ansible.builtin.command:
+        argv:
+          - runuser
+          - -u
+          - postgres
+          - --
+          - psql
+          - -c
+          - "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{{ monitor_db_user }}') THEN CREATE ROLE {{ monitor_db_user }} LOGIN PASSWORD '{{ monitor_db_password }}' IN ROLE pg_monitor; RAISE NOTICE 'created'; END IF; END $$;"
+      register: mon_role
+      changed_when: "'created' in mon_role.stderr"
+      no_log: true
+
+    - name: 감시 서버의 접속만 허용
+      ansible.builtin.lineinfile:
+        path: /etc/postgresql/{{ pg_version }}/main/pg_hba.conf
+        line: "host postgres {{ monitor_db_user }} {{ monitor_host }}/32 scram-sha-256"
+      notify: 감시 접속 규칙 다시 읽기
+
+  handlers:
+    - name: 감시 접속 규칙 다시 읽기
       ansible.builtin.service:
         name: postgresql@{{ pg_version }}-main
         state: reloaded
@@ -691,4 +769,193 @@
       ansible.builtin.systemd:
         name: drimflow
         daemon_reload: true
+        state: restarted
+
+- name: 감시 서버 - Prometheus, Alertmanager, Grafana
+  hosts: monitor
+  become: true
+
+  tasks:
+    - name: Prometheus, Alertmanager, postgres_exporter 설치 (Ubuntu 저장소)
+      ansible.builtin.apt:
+        name:
+          - prometheus
+          - prometheus-alertmanager
+          - prometheus-postgres-exporter
+        state: present
+        install_recommends: false
+        update_cache: true
+        cache_valid_time: 3600
+
+    # Grafana는 Ubuntu 저장소에 없어 Grafana의 저장소를 쓴다. 감시 서버는 복구 경로에 들어가지 않으니 외부 저장소에 기대도 된다.
+    - name: Grafana 저장소 서명 키
+      ansible.builtin.get_url:
+        url: https://apt.grafana.com/gpg.key
+        dest: /etc/apt/keyrings/grafana.asc
+        mode: "0644"
+
+    - name: Grafana 저장소 등록
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/grafana.sources
+        mode: "0644"
+        content: |
+          Types: deb
+          URIs: https://apt.grafana.com
+          Suites: stable
+          Components: main
+          Signed-By: /etc/apt/keyrings/grafana.asc
+      register: grafana_repo
+
+    - name: Grafana 설치
+      ansible.builtin.apt:
+        name: grafana
+        state: present
+        update_cache: "{{ grafana_repo is changed }}"
+
+    - name: DB 접속 정보 (postgres_exporter, 감시용 계정)
+      ansible.builtin.copy:
+        dest: /etc/default/prometheus-postgres-exporter
+        mode: "0600"
+        content: |
+          DATA_SOURCE_NAME='postgresql://{{ monitor_db_user }}:{{ monitor_db_password }}@{{ db_host }}:5432/postgres?sslmode=disable&connect_timeout=3'
+          ARGS=""
+      no_log: true
+      notify: postgres_exporter 재시작
+
+    - name: 알림 규칙 폴더
+      ansible.builtin.file:
+        path: /etc/prometheus/rules
+        state: directory
+        mode: "0755"
+
+    - name: 알림 규칙
+      ansible.builtin.template:
+        src: templates/alert-rules.yml.j2
+        dest: /etc/prometheus/rules/dr-lab.yml
+        mode: "0644"
+        validate: promtool check rules %s
+      notify: Prometheus 설정 다시 읽기
+
+    - name: 수집 대상과 주기
+      ansible.builtin.template:
+        src: templates/prometheus.yml.j2
+        dest: /etc/prometheus/prometheus.yml
+        mode: "0644"
+        validate: promtool check config --syntax-only %s
+      notify: Prometheus 설정 다시 읽기
+
+    - name: Discord 웹훅 주소 (Alertmanager만 읽음)
+      ansible.builtin.copy:
+        dest: /etc/prometheus/alertmanager-discord-url
+        owner: root
+        group: prometheus
+        mode: "0640"
+        content: "{{ alert_webhook_url | default('') }}"
+      no_log: true
+      notify: Alertmanager 재시작
+
+    - name: 알림 보내는 방법
+      ansible.builtin.template:
+        src: templates/alertmanager.yml.j2
+        dest: /etc/prometheus/alertmanager.yml
+        mode: "0644"
+        validate: amtool check-config %s
+      notify: Alertmanager 재시작
+
+    # 알림을 실제로 보낸 시각("Notify success")은 debug 기록에만 남는다. recover.sh가 이 기록으로 알림까지 걸린 시간을 잰다.
+    - name: Alertmanager 기록을 자세히 (보낸 시각을 남기기 위해)
+      ansible.builtin.lineinfile:
+        path: /etc/default/prometheus-alertmanager
+        regexp: "^ARGS="
+        line: 'ARGS="--log.level=debug"'
+      notify: Alertmanager 재시작
+
+    - name: Grafana 관리자 비밀번호 (처음 켤 때만 적용됨)
+      ansible.builtin.lineinfile:
+        path: /etc/default/grafana-server
+        regexp: "^GF_SECURITY_ADMIN_PASSWORD="
+        line: "GF_SECURITY_ADMIN_PASSWORD={{ grafana_admin_password }}"
+      no_log: true
+      notify: Grafana 재시작
+
+    - name: Grafana가 Prometheus를 읽게 연결
+      ansible.builtin.copy:
+        dest: /etc/grafana/provisioning/datasources/prometheus.yaml
+        owner: root
+        group: grafana
+        mode: "0640"
+        content: |
+          apiVersion: 1
+          datasources:
+            - name: Prometheus
+              uid: prometheus
+              type: prometheus
+              url: http://localhost:9090
+              isDefault: true
+              jsonData:
+                timeInterval: 5s
+      notify: Grafana 재시작
+
+    - name: 대시보드 불러오기 설정
+      ansible.builtin.copy:
+        dest: /etc/grafana/provisioning/dashboards/dr-lab.yaml
+        owner: root
+        group: grafana
+        mode: "0640"
+        content: |
+          apiVersion: 1
+          providers:
+            - name: dr-lab
+              type: file
+              options:
+                path: /var/lib/grafana/dashboards
+      notify: Grafana 재시작
+
+    - name: 대시보드 폴더
+      ansible.builtin.file:
+        path: /var/lib/grafana/dashboards
+        state: directory
+        owner: grafana
+        group: grafana
+        mode: "0755"
+
+    - name: 대시보드 (DB 재해 복구 실습)
+      ansible.builtin.copy:
+        src: files/grafana-dashboard.json
+        dest: /var/lib/grafana/dashboards/dr-lab.json
+        owner: grafana
+        group: grafana
+        mode: "0644"
+
+    - name: 감시 서비스 켜기, 부팅 시 자동 시작
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: started
+        enabled: true
+        daemon_reload: true
+      loop:
+        - prometheus
+        - prometheus-alertmanager
+        - prometheus-postgres-exporter
+        - grafana-server
+
+  handlers:
+    - name: Prometheus 설정 다시 읽기
+      ansible.builtin.systemd:
+        name: prometheus
+        state: reloaded
+
+    - name: Alertmanager 재시작
+      ansible.builtin.systemd:
+        name: prometheus-alertmanager
+        state: restarted
+
+    - name: postgres_exporter 재시작
+      ansible.builtin.systemd:
+        name: prometheus-postgres-exporter
+        state: restarted
+
+    - name: Grafana 재시작
+      ansible.builtin.systemd:
+        name: grafana-server
         state: restarted
