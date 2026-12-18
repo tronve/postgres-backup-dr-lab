@@ -6,12 +6,15 @@
 
 | 파일 | 내용 |
 | --- | --- |
-| `inventory.ini` | 서버 목록 (그룹 `db`, `backup`, `app`) |
+| `inventory.ini` | 서버 목록 (그룹 `db`, `backup`, `app`, `monitor`) |
 | `group_vars/all/main.yml` | 공통 변수 (버전, 경로, 보관 개수) |
 | `group_vars/all/secret.yml` | 복제 계정과 앱 계정 비밀번호, 서버의 sudo 비밀번호, 알림 웹훅 주소. Git에 올리지 않음 (`.gitignore`) |
 | `files/drimflow-demo.jar` | 앱 실행 파일. 따로 빌드해서 넣으며 Git에 올리지 않음 |
-| `files/pg-monitor` | 백업 서버에서 30초마다 도는 점검. 이상이 이어지면 웹훅으로 알림 |
-| `site.yml` | 세 서버의 전체 구성 |
+| `files/pg-monitor` | 백업 서버에서 30초마다 도는 점검. 이상이 이어지면 웹훅으로 알림, 결과를 지표 파일로도 씀 |
+| `files/grafana-dashboard.json` | 감시 서버의 Grafana 대시보드 "DB 재해 복구 실습" |
+| `templates/` | 감시 서버의 Prometheus 수집 설정, 알림 규칙, Alertmanager 설정 |
+| `secrets/` | 감시용 DB 계정과 Grafana 관리자 비밀번호. 처음 실행할 때 무작위로 만들어지며 Git에 올리지 않음 |
+| `site.yml` | 네 서버의 전체 구성 |
 | `restore.yml` | 백업 서버의 베이스 백업과 WAL로 DB 서버 복구 |
 | `template.yml` | DB 서버 견본 VM 만들기 (PostgreSQL 패키지, 시계 설정, 고정 IP만. 구성과 데이터는 넣지 않음) |
 | `recover.sh` | DB 서버가 사라졌을 때의 복구 전체를 순서대로 실행하고 구간별 시간을 기록 |
@@ -24,19 +27,22 @@
 `site.yml`이 만드는 것:
 
 1. 모든 서버: 시계가 1초 넘게 어긋나면 언제든 한 번에 맞추는 설정 (chrony)
-2. 백업 서버: 도구 설치, `pgbackup` 계정, 보관 폴더, `.pgpass`
-3. DB 서버: PostgreSQL 17, 방식 A(rsync 아카이빙), 방식 B용 접속 허용과 복제 계정
-4. 백업 서버: 복제 슬롯과 `pg_receivewal` 서비스 (방식 B)
-5. 백업 서버: 베이스 백업 스크립트와 매일 03:00 타이머
-6. 백업 서버: 청소 스크립트와 매일 03:30 타이머 (최근 3개 보관, 그보다 앞선 WAL 삭제)
-7. 백업 서버: 점검 스크립트 `pg-monitor`와 30초 타이머, 알림 설정
-8. DB 서버: 복제 슬롯이 붙잡는 WAL 상한 2GB
-9. DB 서버: 앱 전용 DB와 계정, VM 네트워크에서의 접속 허용
-10. 앱 서버: Java 21, 실행 전용 사용자, 실행 파일, DB 접속 정보, systemd 서비스
+2. 모든 서버: 지표를 내보내는 node_exporter
+3. 백업 서버: 도구 설치, `pgbackup` 계정, 보관 폴더, `.pgpass`
+4. DB 서버: PostgreSQL 17, 방식 A(rsync 아카이빙), 방식 B용 접속 허용과 복제 계정
+5. 백업 서버: 복제 슬롯과 `pg_receivewal` 서비스 (방식 B)
+6. 백업 서버: 베이스 백업 스크립트와 매일 03:00 타이머
+7. 백업 서버: 청소 스크립트와 매일 03:30 타이머 (최근 3개 보관, 그보다 앞선 WAL 삭제)
+8. 백업 서버: 점검 스크립트 `pg-monitor`와 30초 타이머, 알림 설정, 점검 결과 지표
+9. DB 서버: 복제 슬롯이 붙잡는 WAL 상한 2GB
+10. DB 서버: 앱 전용 DB와 계정, VM 네트워크에서의 접속 허용
+11. DB 서버: 감시 전용 읽기 계정 `pgmon`, 감시 서버에서의 접속만 허용
+12. 앱 서버: Java 21, 실행 전용 사용자, 실행 파일, DB 접속 정보, systemd 서비스
+13. 감시 서버: Prometheus, Alertmanager, postgres_exporter(Ubuntu 저장소), Grafana(Grafana 저장소), 알림 규칙, 대시보드
 
 ## 사용법
 
-준비: VM 3대에 Ubuntu Server 설치, 고정 IP, Mac의 SSH 공개 키 등록. `inventory.ini`의 주소와 사용자를 환경에 맞게 수정. 앱 실행 파일은 [DrimFlow](https://github.com/Drimsys-Workflow-Team5/drimflow) 저장소의 `backend`에서 `./gradlew :drimflow-demo:bootJar -x test`로 만들어 `files/drimflow-demo.jar`로 복사.
+준비: VM 4대(app1, db1, backup1, mon1)에 Ubuntu Server 설치, 고정 IP, Mac의 SSH 공개 키 등록. `inventory.ini`의 주소와 사용자를 환경에 맞게 수정. 앱 실행 파일은 [DrimFlow](https://github.com/Drimsys-Workflow-Team5/drimflow) 저장소의 `backend`에서 `./gradlew :drimflow-demo:bootJar -x test`로 만들어 `files/drimflow-demo.jar`로 복사.
 
 ```bash
 # 비밀번호 만들기 (한 번만)
@@ -50,6 +56,8 @@ ansible-playbook site.yml -K     # 전체 구성 (-K: sudo 비밀번호 입력)
 sudo 비밀번호를 매번 묻지 않게 하려면 `group_vars/all/secret.yml`에 `ansible_become_password: "..."` 한 줄을 직접 추가합니다. 그러면 `-K`를 빼도 됩니다. `recover.sh`는 중간에 멈추지 않아야 하므로 이 줄이 있어야 실행됩니다.
 
 알림을 받으려면 같은 파일에 `alert_webhook_url: "..."`(Discord나 Slack의 웹훅 주소) 한 줄을 추가하고 `ansible-playbook site.yml --limit backup`을 실행합니다. 주소가 없으면 점검 결과는 백업 서버의 기록(`/var/lib/pg-monitor/events.log`)에만 남습니다.
+
+감시 서버의 화면은 `http://192.168.64.15:3000`(Grafana, 아이디 `admin`, 비밀번호는 `secrets/grafana_admin_password`)과 `http://192.168.64.15:9090`(Prometheus)입니다. Alertmanager도 같은 `alert_webhook_url`로 알립니다.
 
 데이터 복구만 따로 실행:
 
@@ -86,6 +94,6 @@ ansible-playbook template.yml -K -i "<설치 직후의 임시 IP>," -u <사용�
 ./drill-kill.sh && ./recover.sh
 ```
 
-알아채는 시간까지 재려면 `./drill-kill.sh`만 실행하고, 알림이 온 것을 본 뒤에 `./recover.sh`를 실행합니다.
+알아채는 시간까지 재려면 `./drill-kill.sh`만 실행하고, Discord에 첫 알림이 온 것을 본 뒤에 `./recover.sh`를 실행합니다. 기록 끝에 두 감시(`pg-monitor`, 감시 서버)가 각각 사고 몇 초 뒤에 알렸는지가 남습니다.
 
 손으로 하던 예전 순서는 태그 `drill-1-manual`의 README에 있습니다.
