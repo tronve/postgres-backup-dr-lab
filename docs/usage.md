@@ -6,7 +6,7 @@
 
 | 파일 | 내용 |
 | --- | --- |
-| `inventory.ini` | 서버 목록 (그룹 `db`, `backup`, `app`, `monitor`) |
+| `inventory.ini` | 서버 목록 (그룹 `db`, `backup`, `app`, `monitor`, `standby`) |
 | `group_vars/all/main.yml` | 공통 변수 (버전, 경로, 보관 개수) |
 | `group_vars/all/secret.yml` | 복제 계정과 앱 계정 비밀번호, 서버의 sudo 비밀번호, 알림 웹훅 주소. Git에 올리지 않음 (`.gitignore`) |
 | `files/drimflow-demo.jar` | 앱 실행 파일. 따로 빌드해서 넣으며 Git에 올리지 않음 |
@@ -14,7 +14,7 @@
 | `files/grafana-dashboard.json` | 감시 서버의 Grafana 대시보드 "DB 재해 복구 실습" |
 | `templates/` | 감시 서버의 Prometheus 수집 설정, 알림 규칙, Alertmanager 설정 |
 | `secrets/` | 감시용 DB 계정과 Grafana 관리자 비밀번호. 처음 실행할 때 무작위로 만들어지며 Git에 올리지 않음 |
-| `site.yml` | 네 서버의 전체 구성 |
+| `site.yml` | 모든 서버의 전체 구성 |
 | `restore.yml` | 백업 서버의 베이스 백업과 WAL로 DB 서버 복구 |
 | `template.yml` | DB 서버 견본 VM 만들기 (PostgreSQL 패키지, 시계 설정, 고정 IP만. 구성과 데이터는 넣지 않음) |
 | `recover.sh` | DB 서버가 사라졌을 때의 복구 전체를 순서대로 실행하고 구간별 시간을 기록 |
@@ -22,6 +22,11 @@
 | `rebackup.yml` | 복구한 서버에서 새 베이스 백업 받기 |
 | `drill-kill.sh` | 훈련용 사고. 승인 대기 주문을 넣고 db1 VM을 강제 종료한 뒤 삭제 |
 | `drill-order.yml`, `drill-verify.yml` | 훈련용 주문 넣기, 그 주문이 복구 뒤 정확히 한 번 이어지는지 확인 |
+| `standby.yml` | 대기 서버 db2를 db1에서 처음부터 다시 받아 실시간으로 따라 쓰게 만들기 |
+| `sync-mode.yml` | 동기 복제 켜고 끄기 (`-e sync=on` / `-e sync=off`) |
+| `files/drill-load` | 앱 서버에 깔리는 훈련용 부하 도구. 번호를 붙인 쓰기를 계속 보내고 결과(끊긴 시간, 실패, 잃은 쓰기)를 정리. `latency`로 커밋 시간 측정 |
+| `drill-load-run.sh` | 쓰기가 들어오는 중의 사고 훈련. `failover`(db1 강제 종료 뒤 db2 승격) 또는 `restore`(db1 삭제 뒤 `recover.sh`) |
+| `failback.sh` | 승격 훈련 뒤 원래 구성으로 되돌리기 (db2에 승격 뒤 들어온 쓰기는 버림) |
 | `drills/` | 훈련 기록. 한 번 실행할 때마다 구간별 시간과 확인 결과가 파일 하나로 남음 |
 
 `site.yml`이 만드는 것:
@@ -39,10 +44,12 @@
 11. DB 서버: 감시 전용 읽기 계정 `pgmon`, 감시 서버에서의 접속만 허용
 12. 앱 서버: Java 21, 실행 전용 사용자, 실행 파일, DB 접속 정보, systemd 서비스
 13. 감시 서버: Prometheus, Alertmanager, postgres_exporter(Ubuntu 저장소), Grafana(Grafana 저장소), 알림 규칙, 대시보드
+14. DB 서버: 대기 서버의 복제 접속 허용 / 앱 서버: `psql`과 훈련용 부하 도구 `drill-load`
+15. 대기 서버: PostgreSQL 17, db1을 따라 쓰는 설정(슬롯 `db2_standby`), 승격 스크립트 `pg-takeover`(승격 뒤 DB 주소 .12를 넘겨받음)와 내려놓기 스크립트 `pg-release`
 
 ## 사용법
 
-준비: VM 4대(app1, db1, backup1, mon1)에 Ubuntu Server 설치, 고정 IP, Mac의 SSH 공개 키 등록. `inventory.ini`의 주소와 사용자를 환경에 맞게 수정. 앱 실행 파일은 [DrimFlow](https://github.com/Drimsys-Workflow-Team5/drimflow) 저장소의 `backend`에서 `./gradlew :drimflow-demo:bootJar -x test`로 만들어 `files/drimflow-demo.jar`로 복사.
+준비: VM 5대(app1, db1, backup1, mon1, db2)에 Ubuntu Server 설치, 고정 IP, Mac의 SSH 공개 키 등록. `inventory.ini`의 주소와 사용자를 환경에 맞게 수정. 앱 실행 파일은 [DrimFlow](https://github.com/Drimsys-Workflow-Team5/drimflow) 저장소의 `backend`에서 `./gradlew :drimflow-demo:bootJar -x test`로 만들어 `files/drimflow-demo.jar`로 복사.
 
 ```bash
 # 비밀번호 만들기 (한 번만)
@@ -95,5 +102,18 @@ ansible-playbook template.yml -K -i "<설치 직후의 임시 IP>," -u <사용�
 ```
 
 알아채는 시간까지 재려면 `./drill-kill.sh`만 실행하고, Discord에 첫 알림이 온 것을 본 뒤에 `./recover.sh`를 실행합니다. 기록 끝에 두 감시(`pg-monitor`, 감시 서버)가 각각 사고 몇 초 뒤에 알렸는지가 남습니다.
+
+쓰기가 들어오는 중의 사고 훈련 (실험 7):
+
+```bash
+ansible-playbook standby.yml                  # db2를 대기 서버로 (site.yml 뒤 한 번, 복원 훈련 뒤마다)
+ansible-playbook sync-mode.yml -e sync=on     # 동기 복제 켜기 (끄기는 sync=off)
+caffeinate -i ./drill-load-run.sh failover    # db1 강제 종료, db2 승격
+./failback.sh                                 # 원래 구성으로 (Mac 비밀번호를 물을 수 있음)
+caffeinate -i ./drill-load-run.sh restore     # db1 삭제, 백업에서 복구 (db1 VM을 실제로 지웁니다)
+ansible-playbook standby.yml                  # 복구한 db1에 db2를 다시 붙임
+```
+
+`caffeinate -i`는 훈련 도중 Mac이 잠들어 VM이 멈추지 않게 합니다. 결과는 `drills/<시각>-<방식>.log`에 남습니다.
 
 손으로 하던 예전 순서는 태그 `drill-1-manual`의 README에 있습니다.
