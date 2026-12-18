@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# drill-load: 앱 서버에서 DB에 쓰기를 계속 보내고, 어느 쓰기가 "저장 완료" 응답을 받았는지 기록한다 (훈련용).
+#
+#   drill-load start [초당 횟수]   백그라운드로 시작 (systemd-run, 유닛 이름 drill-load). 쓰기 사이에 1/횟수 초 쉬므로 실제 횟수는 이보다 적다
+#   drill-load stop                멈춤
+#   drill-load count               지금까지 보낸 쓰기 수 (사고 직전에 받아 두는 번호)
+#   drill-load first-ack-after T [N]  사고 뒤 쓰기가 다시 저장 완료된 시각 (없으면 빈 줄). N을 주면 N번 뒤의 쓰기만 봄
+#   drill-load report T [N]        사고 시각 T(와 사고 직전 번호 N) 기준으로 결과를 정리 (잃은 건수는 지금 DB에 물어 셈)
+#   drill-load latency [횟수]      한 연결에서 쓰기 N번의 커밋 시간 (동기 복제 켬/끔 비교용)
+#
+# 쓰기 하나 = 새 연결 + INSERT 한 줄 + 커밋. 번호(n)는 이 스크립트가 붙이므로 DB가 사라져도 몇 번까지 보냈는지 안다.
+# 응답이 3초 안에 오지 않으면 실패로 친다 (꺼진 서버에 붙은 연결이 오래 매달리지 않게).
+# 기록 한 줄: <번호> <보낸 시각 ns> <응답 시각 ns> <0 저장 완료 | 그 밖 실패>
+set -uo pipefail
+
+ENV=${DRILL_LOAD_ENV:-/etc/drimflow.env}
+STATE=${DRILL_LOAD_STATE:-/var/lib/drill-load}
+# shellcheck disable=SC1090
+[ -r "$ENV" ] && . "$ENV"
+export PGHOST=${PGHOST:-$DB_HOST} PGPORT=${PGPORT:-${DB_PORT:-5432}} PGDATABASE=${PGDATABASE:-$DB_NAME} PGUSER=${PGUSER:-$DB_USERNAME}
+export PGPASSWORD=${PGPASSWORD:-$DB_PASSWORD} PGCONNECT_TIMEOUT=2 PGAPPNAME=drill-load
+mkdir -p "$STATE"
+
+sql() { timeout 3 psql -XAtq -v ON_ERROR_STOP=1 "$@"; }
+
+run_loop() {
+  local rate=$1 run n=0 t1 t2 rc gap
+  run=$(date +%Y%m%d-%H%M%S)
+  sql -c "CREATE SCHEMA IF NOT EXISTS drill; CREATE TABLE IF NOT EXISTS drill.load_events (run text, n int, sent_at timestamptz DEFAULT now(), PRIMARY KEY (run, n))" || exit 1
+  echo "$run" > "$STATE/run"
+  : > "$STATE/log"
+  gap=$(awk -v r="$rate" 'BEGIN { printf "%.3f", 1 / r }')
+  while :; do
+    n=$((n + 1))
+    t1=$(date +%s%N)
+    sql -c "INSERT INTO drill.load_events (run, n) VALUES ('$run', $n)" > /dev/null 2>&1
+    rc=$?
+    t2=$(date +%s%N)
+    echo "$n $t1 $t2 $rc" >> "$STATE/log"
+    sleep "$gap"
+  done
+}
+
+# 사고 뒤 처음으로 "흔들린" 쓰기(실패했거나 SLOW초 넘게 걸림)를 찾고, 그 쓰기부터 처음 저장 완료된 시각을 쓰기 재개로 본다.
+# 사고 시각 T는 Mac의 시계이고 앱 서버 시계와 1초 가까이 어긋날 수 있다(실제로 봄). 그래서 SKEW초 앞부터 본다.
+# 이 때문에 "사고 +몇 초" 값에는 두 시계의 차이가 섞인다. "쓰기가 끊긴 시간"은 앱 서버 시계만 쓰므로 정확하다.
+# 강제 종료 명령이 실제로 VM을 멈추기까지 걸리는 동안 db1에 들어간 쓰기는 재개로 치지 않는다.
+# Mac이 잠들면 VM이 멈춰 시계가 몇 분씩 늦어질 수 있다(실제로 봄). 그래서 사고 직전의 쓰기 번호 N을 주면 시각 대신 번호로 찾는다.
+SLOW=${DRILL_LOAD_SLOW:-0.5}
+SKEW=${DRILL_LOAD_SKEW:-5}
+first_ack_after() {
+  awk -v t="$1" -v n0="${2:-}" -v slow="$SLOW" -v skew="$SKEW" '
+    { s = $2 / 1e9; e = $3 / 1e9 }
+    !hit && (n0 != "" ? $1 > n0 + 0 : s >= t - skew) && ($4 != 0 || e - s > slow) { hit = 1 }
+    hit && $4 == 0 { printf "%.3f\n", e; exit }' "$STATE/log"
+}
+
+report() {
+  local t0=$1 n0=${2:-} run in_db
+  run=$(cat "$STATE/run")
+  in_db=$(mktemp)
+  if ! sql -c "SELECT n FROM drill.load_events WHERE run = '$run'" > "$in_db"; then
+    echo "DB에 물어보지 못했습니다 ($PGHOST)"; rm -f "$in_db"; return 1
+  fi
+  awk -v t0="$t0" -v n0="$n0" -v run="$run" -v slow="$SLOW" -v skew="$SKEW" '
+    FNR == NR { have[$1] = 1; next }
+    {
+      sent++; s = $2 / 1e9; e = $3 / 1e9
+      if (!first_s) first_s = s
+      if (!hit && (n0 != "" ? $1 > n0 + 0 : s >= t0 - skew) && ($4 != 0 || e - s > slow)) { hit = 1; hit_s = s }
+      if ($4 == 0) {
+        ok++
+        if (!hit) { before++; lat += (e - s); last_ok_before = e }
+        else if (!first_after) first_after = e
+        if (!($1 in have)) { lost++; lost_list = lost_list " " $1 }
+      } else {
+        fail++
+        if ($1 in have) unknown_in++
+      }
+      if (hit && !first_after) { hit_writes++; if ($4 != 0) hit_fail++ }
+    }
+    END {
+      printf "부하: 실행 %s, 보낸 쓰기 %d, 저장 완료 응답 %d, 실패 %d\n", run, sent, ok, fail
+      if (n0 != "") printf "사고 직전 쓰기 번호: %d (이 번호 뒤에서 흔들린 쓰기를 찾음)\n", n0
+      if (before && last_ok_before > first_s) printf "사고 전 초당 쓰기: 약 %.1f건\n", before / (last_ok_before - first_s)
+      if (before) printf "사고 전 쓰기 응답 시간 평균 %.1fms (%d건, 연결부터 커밋까지)\n", lat / before * 1000, before
+      if (!hit) { print "흔들린 쓰기 없음 (실패하거나 " slow "초 넘게 걸린 쓰기가 사고 뒤에 없음)" }
+      else {
+        printf "마지막 정상 저장 완료: 사고 %+.1f초 (Mac과 앱 서버 시계 차이 포함)\n", last_ok_before - t0
+        printf "첫 흔들린 쓰기 보낸 때: 사고 %+.1f초\n", hit_s - t0
+        if (first_after) {
+          printf "쓰기 재개: 사고 %.1f초 뒤 첫 저장 완료\n", first_after - t0
+          printf "쓰기가 끊긴 시간: %.1f초 (마지막 정상 저장 완료부터 다시 저장 완료까지, 그사이 쓰기 %d건 중 실패 %d건)\n", first_after - last_ok_before, hit_writes, hit_fail
+        } else print "쓰기 재개: 사고 뒤 저장 완료 없음"
+      }
+      printf "잃은 쓰기: %d건 (저장 완료 응답을 받았는데 지금 DB에 없음)%s\n", lost, (lost ? ", 번호" lost_list : "")
+      printf "실패로 보였지만 들어간 쓰기: %d건\n", unknown_in
+    }' "$in_db" "$STATE/log"
+  rm -f "$in_db"
+}
+
+latency() {
+  local count=${1:-200} i
+  {
+    echo "CREATE SCHEMA IF NOT EXISTS drill; CREATE TABLE IF NOT EXISTS drill.latency (id bigserial PRIMARY KEY, at timestamptz DEFAULT now());"
+    echo '\timing on'
+    for i in $(seq "$count"); do echo "INSERT INTO drill.latency DEFAULT VALUES;"; done
+  } | timeout 120 psql -Xq -v ON_ERROR_STOP=1 2>&1 | awk '/^Time: / { print $2 }' | sort -n | awk '
+    { v[++n] = $1; s += $1 }
+    END {
+      if (!n) { print "측정값 없음"; exit 1 }
+      p95 = int(n * 0.95); if (p95 < 1) p95 = 1
+      printf "커밋 %d번: 평균 %.2fms, 중앙값 %.2fms, 95%% %.2fms (한 연결, 연결 시간 제외)\n", n, s / n, v[int((n + 1) / 2)], v[p95]
+    }'
+}
+
+case "${1:-}" in
+  start)
+    systemctl stop drill-load 2>/dev/null
+    systemctl reset-failed drill-load 2>/dev/null
+    systemd-run --unit drill-load --quiet "$0" _loop "${2:-20}"
+    for _ in $(seq 50); do [ -s "$STATE/log" ] && break; sleep 0.1; done
+    echo "시작: 실행 $(cat "$STATE/run" 2>/dev/null), 대상 $PGHOST"
+    ;;
+  _loop) run_loop "${2:-20}" ;;
+  stop) systemctl stop drill-load 2>/dev/null; echo "멈춤: 보낸 쓰기 $(wc -l < "$STATE/log")" ;;
+  count) wc -l < "$STATE/log" ;;
+  first-ack-after) first_ack_after "$2" "${3:-}" ;;
+  report) report "$2" "${3:-}" ;;
+  latency) latency "${2:-200}" ;;
+  *) sed -n '2,10p' "$0"; exit 1 ;;
+esac

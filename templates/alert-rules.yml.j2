@@ -31,6 +31,17 @@ groups:
           summary: "[{% raw %}{{ $labels.server }}{% endraw %}] 복제 슬롯 {{ wal_slot }} 없음"
           description: "DB는 응답하는데 백업 서버가 쓰는 복제 슬롯이 없습니다."
 
+{% if groups['standby'] is defined and groups['standby'] | length > 0 %}
+      - alert: StandbyNotStreaming
+        expr: pg_replication_slot_slot_is_active{slot_name="{{ standby_slot }}"} == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "[{% raw %}{{ $labels.server }}{% endraw %}] 대기 서버 {{ standby_name }}가 따라오지 않음"
+          description: "대기 서버가 슬롯 {{ standby_slot }}에 1분 넘게 접속하지 않았습니다. 동기 복제를 켜 두었다면 DB 쓰기가 멈춰 있을 수 있습니다."
+
+{% endif %}
   - name: servers
     rules:
       - alert: InstanceDown

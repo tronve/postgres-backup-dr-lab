@@ -1,0 +1,104 @@
+# 대기 서버(db2)를 DB 서버(db1)의 실시간 복사본으로 (다시) 만든다. db2의 데이터는 지우고 db1에서 새로 받는다.
+# 처음 만들 때, 승격 훈련 뒤 되돌릴 때(failback.sh가 부름), DB 서버를 백업에서 복구한 뒤에 실행한다.
+# 사용법: ansible-playbook standby.yml
+- name: 대기 서버 - 데이터 비우고 DB 서버에서 새로 받기
+  hosts: standby
+  become: true
+  vars:
+    pg_data: "/var/lib/postgresql/{{ pg_version }}/main"
+
+  tasks:
+    - name: DB 주소를 넘겨받은 채라면 내려놓고, PostgreSQL 멈추기
+      ansible.builtin.command: /usr/local/sbin/pg-release
+
+    # 슬롯은 대기 서버가 아직 받지 않은 WAL을 DB 서버가 지우지 않게 붙잡아 둔다. 옛 슬롯은 지우고 새로 만든다.
+    - name: DB 서버의 옛 대기 슬롯 지우기 (접속이 끊길 때까지 기다림)
+      ansible.builtin.command:
+        chdir: /tmp
+        argv:
+          - runuser
+          - -u
+          - postgres
+          - --
+          - psql
+          - -XAt
+          - -c
+          - "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = '{{ standby_slot }}' AND NOT active"
+          - -c
+          - "SELECT count(*) FROM pg_replication_slots WHERE slot_name = '{{ standby_slot }}'"
+      delegate_to: "{{ groups['db'][0] }}"
+      register: drop_slot
+      until: drop_slot.stdout_lines | last == '0'
+      retries: 15
+      delay: 1
+      changed_when: true
+
+    - name: 데이터 폴더 비우기
+      ansible.builtin.file:
+        path: "{{ pg_data }}"
+        state: absent
+
+    - name: DB 서버에서 데이터 받기 (pg_basebackup, 슬롯을 만들며 받음)
+      ansible.builtin.command:
+        chdir: /tmp
+        argv:
+          - runuser
+          - -u
+          - postgres
+          - --
+          - "{{ pg_bin }}/pg_basebackup"
+          - -h
+          - "{{ db_host }}"
+          - -U
+          - "{{ repl_user }}"
+          - -D
+          - "{{ pg_data }}"
+          - -X
+          - stream
+          - -C
+          - -S
+          - "{{ standby_slot }}"
+          - --no-password
+      environment:
+        PGPASSFILE: /var/lib/postgresql/.pgpass
+
+    - name: 대기 모드로 켜지게 표시 (standby.signal)
+      ansible.builtin.file:
+        path: "{{ pg_data }}/standby.signal"
+        state: touch
+        owner: postgres
+        group: postgres
+        mode: "0600"
+
+    - name: PostgreSQL 켜기
+      ansible.builtin.systemd:
+        name: "postgresql@{{ pg_version }}-main"
+        state: started
+
+    - name: DB 서버에서 실시간으로 받고 있는지 확인
+      ansible.builtin.command:
+        chdir: /tmp
+        argv: [runuser, -u, postgres, --, psql, -XAtc, "SELECT status FROM pg_stat_wal_receiver"]
+      register: receiver
+      until: receiver.stdout == 'streaming'
+      retries: 60
+      delay: 1
+      changed_when: false
+
+- name: DB 서버 - 대기 서버가 붙었는지 확인
+  hosts: db
+  become: true
+  tasks:
+    - name: 복제 상태 (streaming, 동기 여부)
+      ansible.builtin.command:
+        chdir: /tmp
+        argv: [runuser, -u, postgres, --, psql, -XAtc, "SELECT state || ' / ' || sync_state FROM pg_stat_replication WHERE application_name = '{{ standby_name }}'"]
+      register: repl
+      until: repl.stdout.startswith('streaming')
+      retries: 30
+      delay: 1
+      changed_when: false
+
+    - name: 결과
+      ansible.builtin.debug:
+        msg: "{{ standby_name }}: {{ repl.stdout }}"

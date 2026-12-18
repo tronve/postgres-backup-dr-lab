@@ -40,3 +40,9 @@ prom_db_scrape_sec: 5     # DB 지표를 몇 초마다 가져올지 (다른 지�
 prom_db_down_for_sec: 15  # DB가 이만큼 계속 응답하지 않으면 알림
 am_group_wait_sec: 5      # 알림을 모아 보내기 전에 기다리는 시간
 am_group_interval_sec: 10 # 같은 묶음에 새 알림이 생겼을 때 기다리는 시간. 기본값 5분이면, 정상 복귀 뒤 15분 안에 다시 난 사고의 알림이 늦거나 아예 안 감
+
+# 대기 서버(db2)와 부하 중 사고 훈련(drill-load-run.sh)이 쓰는 값.
+# db2는 db1의 실시간 복사본으로 대기하다가, 승격 훈련에서 DB 주소(db_host)를 넘겨받는다.
+standby_host: "{{ hostvars[groups['standby'][0]].ansible_host }}"
+standby_name: "{{ groups['standby'][0] }}"  # db1이 동기 복제에서 기다릴 대기 서버 이름 (application_name)
+standby_slot: db2_standby

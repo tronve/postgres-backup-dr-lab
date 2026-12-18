@@ -9,7 +9,7 @@ route:
 # DB가 응답하지 않을 때 따라오는 알림(같은 서버의 서버 응답 없음, 슬롯)은 묶어서 하나만 보낸다.
 inhibit_rules:
   - source_matchers: [alertname = DBDown]
-    target_matchers: [alertname =~ "InstanceDown|WalSlotInactive|WalSlotMissing"]
+    target_matchers: [alertname =~ "InstanceDown|WalSlotInactive|WalSlotMissing|StandbyNotStreaming"]
     equal: [server]
 
 receivers:

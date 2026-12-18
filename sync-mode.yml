@@ -1,0 +1,45 @@
+# 동기 복제 켜고 끄기.
+#   켬: DB 서버는 대기 서버가 "받아서 디스크에 썼다"고 답할 때까지 커밋 응답을 미룬다. 승격해도 잃는 쓰기가 없어야 한다.
+#   끔: DB 서버는 자기 디스크에 쓰면 바로 응답한다. 대기 서버는 조금 늦게 따라온다.
+# 주의: 켠 채로 대기 서버가 멈추면 DB 서버의 모든 쓰기 응답이 멈춘다. 대기 서버를 끄기 전에 먼저 끈다.
+# 백업에서 복구한 DB 서버(recover.sh)는 이 설정이 없어 꺼진 상태로 시작한다.
+# 사용법: ansible-playbook sync-mode.yml -e sync=on   /   ansible-playbook sync-mode.yml -e sync=off
+- name: DB 서버 - 동기 복제 켜고 끄기
+  hosts: db
+  become: true
+  vars:
+    want: "{{ 'sync' if sync | default('') == 'on' else 'async' }}"
+
+  tasks:
+    - name: sync 값 확인
+      ansible.builtin.assert:
+        that: sync | default('') in ['on', 'off']
+        fail_msg: "-e sync=on 또는 -e sync=off 를 붙여 실행한다"
+
+    - name: 동기 복제 설정
+      ansible.builtin.copy:
+        dest: "/etc/postgresql/{{ pg_version }}/main/conf.d/40-sync.conf"
+        owner: postgres
+        group: postgres
+        mode: "0644"
+        content: |
+          synchronous_standby_names = '{{ standby_name if sync == 'on' else '' }}'
+
+    - name: 설정 다시 읽기 (재시작하지 않음)
+      ansible.builtin.systemd:
+        name: "postgresql@{{ pg_version }}-main"
+        state: reloaded
+
+    - name: 대기 서버가 원하는 모드로 붙었는지 확인
+      ansible.builtin.command:
+        chdir: /tmp
+        argv: [runuser, -u, postgres, --, psql, -XAtc, "SELECT sync_state FROM pg_stat_replication WHERE application_name = '{{ standby_name }}'"]
+      register: state
+      until: state.stdout == want
+      retries: 15
+      delay: 1
+      changed_when: false
+
+    - name: 결과
+      ansible.builtin.debug:
+        msg: "동기 복제 {{ sync }} ({{ standby_name }}: {{ state.stdout }})"
