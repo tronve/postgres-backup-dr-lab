@@ -717,6 +717,12 @@
         dest: /usr/local/bin/drill-load
         mode: "0755"
 
+    - name: 주문 부하 훈련 도구 (files/drill-flow, 앱에 주문을 계속 넣고 실행 상태를 셈)
+      ansible.builtin.copy:
+        src: files/drill-flow
+        dest: /usr/local/bin/drill-flow
+        mode: "0755"
+
     - name: 앱 실행용 사용자
       ansible.builtin.user:
         name: drimflow

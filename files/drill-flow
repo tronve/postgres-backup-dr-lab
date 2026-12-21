@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""drill-flow: 앱 서버에서 DrimFlow에 주문을 계속 넣고, 사고 뒤 실행이 어떻게 됐는지 센다 (훈련용).
+
+  drill-flow start [초당 횟수]   백그라운드로 시작 (systemd-run, 유닛 이름 drill-flow)
+  drill-flow stop                멈춤
+  drill-flow count               지금까지 보낸 주문 수 (사고 직전에 받아 두는 번호)
+  drill-flow first-ack-after N   N번 뒤에서 접수가 흔들린 다음 처음 다시 접수된 시각 (없으면 빈 줄)
+  drill-flow report [N]          결과 정리. N(사고 직전 번호)을 주면 접수가 끊긴 시간도 계산
+  drill-flow running             이번 실행의 주문 가운데 지금 RUNNING인 실행 수
+  drill-flow watch [초]          RUNNING이 0이 될 때까지 5초마다 세어 보여 줌 (기본 180초)
+
+주문 하나 = POST /wf/run/order-demo (100만 원 미만이라 승인 대기 없이 재고 확인 → 재고 차감 → 주문 확정까지 바로 진행).
+실행은 비동기라 접수(202) 뒤 엔진 스레드가 돌린다. 그래서 사고 순간 몇 건은 RUNNING이다.
+주문마다 재고를 1씩 줄이므로 "끝난(DONE) 실행 수 = 줄어든 재고"여야 한다. 다르면 두 번 차감됐거나 차감이 빠진 것이다.
+접수 응답이 3초 안에 오지 않으면 실패로 친다.
+기록 한 줄: <번호> <보낸 시각 ns> <응답 시각 ns> <HTTP 코드, 응답 없으면 0> <실행 번호 또는 ->
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+ENV = os.environ.get("DRILL_FLOW_ENV", "/etc/drimflow.env")
+STATE = os.environ.get("DRILL_FLOW_STATE", "/var/lib/drill-flow")
+URL = os.environ.get("DRILL_FLOW_URL", "http://localhost:8080/wf")
+FLOW = os.environ.get("DRILL_FLOW_FLOW", "order-demo")
+SCHEMA = os.environ.get("DRILL_FLOW_SCHEMA", "drimflow")
+SKU = os.environ.get("DRILL_FLOW_SKU", "SKU-DRILL")
+STOCK = int(os.environ.get("DRILL_FLOW_STOCK", "1000000"))
+SLOW = float(os.environ.get("DRILL_FLOW_SLOW", "0.5"))
+DEDUCT_NODE = os.environ.get("DRILL_FLOW_DEDUCT_NODE", "n_deduct")
+LOG = os.path.join(STATE, "log")
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def db_env():
+    env = dict(os.environ)
+    if os.path.exists(ENV):
+        for line in open(ENV, encoding="utf-8"):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, value = line.split("=", 1)
+                env.setdefault(key, value)
+    env.update(
+        PGHOST=env.get("PGHOST", env.get("DB_HOST", "")),
+        PGPORT=env.get("PGPORT", env.get("DB_PORT", "5432")),
+        PGDATABASE=env.get("PGDATABASE", env.get("DB_NAME", "")),
+        PGUSER=env.get("PGUSER", env.get("DB_USERNAME", "")),
+        PGPASSWORD=env.get("PGPASSWORD", env.get("DB_PASSWORD", "")),
+        PGCONNECT_TIMEOUT="2",
+        PGAPPNAME="drill-flow",
+    )
+    return env
+
+
+def sql(query, timeout=10):
+    """SQL 한 줄을 실행해 줄 목록을 돌려준다. 실패하면 None."""
+    try:
+        done = subprocess.run(["psql", "-XAtq", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-c", query],
+                              env=db_env(), capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None
+    if done.returncode != 0:
+        print(done.stderr.strip(), file=sys.stderr)
+        return None
+    return [line for line in done.stdout.splitlines() if line]
+
+
+def read_state(name, default=""):
+    try:
+        return open(os.path.join(STATE, name), encoding="utf-8").read().strip()
+    except OSError:
+        return default
+
+
+def read_log():
+    rows = []
+    try:
+        for line in open(LOG, encoding="utf-8"):
+            parts = line.split()
+            if len(parts) == 5:
+                rows.append((int(parts[0]), int(parts[1]) / 1e9, int(parts[2]) / 1e9, int(parts[3]), parts[4]))
+    except OSError:
+        pass
+    return rows
+
+
+def run_loop(rate):
+    run = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    os.makedirs(STATE, exist_ok=True)
+    # 훈련 전용 상품의 재고를 넉넉히 채운다. 실제 시연용 상품(SKU-1001)의 재고는 건드리지 않는다.
+    if sql(f"INSERT INTO sample.stock (sku, qty) VALUES ('{SKU}', {STOCK}) "
+           f"ON CONFLICT (sku) DO UPDATE SET qty = EXCLUDED.qty") is None:
+        sys.exit("재고를 채우지 못했습니다 (DB 접속 확인)")
+    with open(os.path.join(STATE, "run"), "w", encoding="utf-8") as out:
+        out.write(run)
+    gap = 1.0 / rate
+    number = 0
+    with open(LOG, "w", encoding="utf-8") as log:
+        while True:
+            number += 1
+            order = f"LD-{run}-{number}"
+            body = json.dumps({"orderId": order, "sku": SKU, "qty": 1, "amount": 1000}).encode()
+            request = urllib.request.Request(f"{URL}/run/{FLOW}", data=body, method="POST",
+                                             headers={"Content-Type": "application/json", "Idempotency-Key": order})
+            code, execution = 0, "-"
+            sent = time.time_ns()
+            try:
+                with OPENER.open(request, timeout=3) as response:
+                    code = response.status
+                    execution = json.loads(response.read()).get("executionId") or "-"
+            except urllib.error.HTTPError as error:
+                code = error.code
+            except Exception:   # 연결 실패, 시간 초과
+                code = 0
+            answered = time.time_ns()
+            log.write(f"{number} {sent} {answered} {code} {execution}\n")
+            log.flush()
+            time.sleep(gap)
+
+
+def accepted(code):
+    return code in (200, 202)
+
+
+def disturbance(rows, after):
+    """after번 뒤에서 처음 흔들린 주문의 자리, 그 앞의 마지막 정상 접수 시각, 다시 접수된 시각."""
+    last_ok = None
+    hit = None
+    for index, (number, sent, answered, code, _) in enumerate(rows):
+        if hit is None:
+            if number > after and (not accepted(code) or answered - sent > SLOW):
+                hit = index
+            elif accepted(code):
+                last_ok = answered
+        if hit is not None and accepted(code):
+            return hit, last_ok, answered, index
+    return hit, last_ok, None, None
+
+
+def report(after):
+    run = read_state("run")
+    rows = read_log()
+    if not run or not rows:
+        sys.exit("기록이 없습니다")
+    ok = sum(1 for row in rows if accepted(row[3]))
+    print(f"부하: 실행 {run}, 보낸 주문 {len(rows)}, 접수 {ok}, 접수 실패 {len(rows) - ok}")
+    if after is not None:
+        print(f"사고 직전 주문 번호: {after} (이 번호 뒤에서 흔들린 접수를 찾음)")
+        before = [row for row in rows if row[0] <= after and accepted(row[3])]
+        if len(before) > 1:
+            span = before[-1][2] - before[0][1]
+            mean = sum(row[2] - row[1] for row in before) / len(before) * 1000
+            print(f"사고 전 초당 주문: 약 {len(before) / span:.1f}건, 접수 응답 시간 평균 {mean:.1f}ms")
+        hit, last_ok, resumed, resumed_index = disturbance(rows, after)
+        if hit is None:
+            print(f"흔들린 접수 없음 (실패하거나 {SLOW}초 넘게 걸린 접수가 사고 뒤에 없음)")
+        elif resumed is None:
+            print("접수 재개: 사고 뒤 접수된 주문 없음")
+        else:
+            between = rows[hit:resumed_index]
+            failed = sum(1 for row in between if not accepted(row[3]))
+            print(f"주문 접수가 끊긴 시간: {resumed - last_ok:.1f}초 "
+                  f"(마지막 정상 접수부터 다시 접수까지, 그사이 주문 {len(between)}건 중 실패 {failed}건)")
+
+    # 실행 상태는 지금 DB에 물어본다. 주문 번호는 실행 입력에 들어 있다.
+    found = sql(f"SELECT e.input_json->>'orderId', e.execution_id, e.execution_status, "
+                f"(SELECT count(*) FROM {SCHEMA}.node_execution n WHERE n.execution_id = e.execution_id "
+                f"AND n.node_id = '{DEDUCT_NODE}' AND n.result_status = 'DONE' AND n.is_compensation = 'N'), "
+                f"COALESCE(round(extract(epoch FROM e.finished_at - e.started_at)::numeric, 1)::text, '') "
+                f"FROM {SCHEMA}.execution e WHERE e.input_json->>'orderId' LIKE 'LD-{run}-%'")
+    stock = sql(f"SELECT qty FROM sample.stock WHERE sku = '{SKU}'")
+    if found is None or not stock:
+        print("DB에 물어보지 못했습니다")
+        sys.exit(1)
+    by_order = {}
+    for line in found:
+        order, execution, status, deducts, took = (line.split("\t") + [""])[:5]
+        by_order[order] = (execution, status, int(deducts), float(took) if took else None)
+
+    statuses = {}
+    missing = []          # 접수 응답을 받았는데 DB에 실행이 없음
+    unanswered_exists = 0  # 접수 실패로 보였는데 실행이 있음
+    for number, _, _, code, _ in rows:
+        entry = by_order.get(f"LD-{run}-{number}")
+        if accepted(code):
+            if entry is None:
+                missing.append(number)
+            else:
+                statuses[entry[1]] = statuses.get(entry[1], 0) + 1
+        elif entry is not None:
+            unanswered_exists += 1
+    summary = ", ".join(f"{name} {count}" for name, count in sorted(statuses.items())) or "없음"
+    print(f"접수된 주문의 실행 상태: {summary}")
+    print(f"잃은 실행: {len(missing)}건 (접수 응답을 받았는데 지금 DB에 없음)"
+          + (", 번호 " + " ".join(map(str, missing[:20])) if missing else ""))
+    print(f"접수 실패로 보였지만 실행이 생긴 주문: {unanswered_exists}건")
+
+    done = sum(1 for entry in by_order.values() if entry[1] == "DONE")
+    deducted = STOCK - int(stock[0])
+    twice = sum(1 for entry in by_order.values() if entry[2] > 1)
+    done_without = sum(1 for entry in by_order.values() if entry[1] == "DONE" and entry[2] != 1)
+    verdict = "일치" if deducted == done else "불일치"
+    print(f"재고: {STOCK} → {stock[0]} (줄어든 수 {deducted}), 끝난(DONE) 실행 {done}건 → {verdict}")
+    print(f"재고 차감이 두 번 이상 기록된 실행: {twice}건, 끝났는데 차감 기록이 1회가 아닌 실행: {done_without}건")
+    with_deduct = sum(entry[2] for entry in by_order.values())
+    print(f"엔진 기록 기준 재고 차감: {with_deduct}회 → 줄어든 재고와 {'일치' if with_deduct == deducted else '불일치'}"
+          f" (차감 기록은 재고 변경과 같은 트랜잭션에 남으므로 보통 일치)")
+    odd = [(order, entry) for order, entry in sorted(by_order.items()) if entry[1] != "DONE" and entry[2] > 0]
+    print(f"끝나지(DONE) 않았는데 재고 차감 기록이 남은 실행: {len(odd)}건")
+    explain(sorted(((order, entry) for order, entry in by_order.items() if entry[1] != "DONE"),
+                   key=lambda item: (item[1][2] == 0, item[0]))[:5])
+    running = [entry[0] for entry in by_order.values() if entry[1] == "RUNNING"]
+    print(f"지금 RUNNING으로 남은 실행: {len(running)}건" + (" (" + " ".join(running[:3]) + (" …" if len(running) > 3 else "") + ")" if running else ""))
+    late = sorted((entry[3] for entry in by_order.values() if entry[3] is not None and entry[3] > 5), reverse=True)
+    if late:
+        print(f"시작부터 끝까지 5초 넘게 걸린 실행: {len(late)}건 (가장 긴 것 {late[0]:.1f}초, 가장 짧은 것 {late[-1]:.1f}초)")
+    else:
+        print("시작부터 끝까지 5초 넘게 걸린 실행: 0건")
+
+
+def explain(items):
+    """DONE이 아닌 실행을 몇 건 자세히 보여 준다: 오류, 노드 기록(순서대로), 이력."""
+    for order, (execution, status, deducts, _) in items:
+        print(f"-- {order} 실행 {execution}: {status}, 재고 차감 기록 {deducts}회")
+        error = sql(f"SELECT COALESCE(error_code, '-'), left(regexp_replace(COALESCE(error_message, '-'), '\\s+', ' ', 'g'), 160), "
+                    f"to_char(started_at, 'HH24:MI:SS.MS'), COALESCE(to_char(finished_at, 'HH24:MI:SS.MS'), '-') "
+                    f"FROM {SCHEMA}.execution WHERE execution_id = '{execution}'")
+        if error:
+            code, message, started, finished = (error[0].split("\t") + ["", "", "", ""])[:4]
+            print(f"   시작 {started}, 끝 {finished}, 오류 {code}: {message}")
+        nodes = sql(f"SELECT string_agg(node_id || ':' || result_status || CASE WHEN is_compensation = 'Y' THEN '(보상)' ELSE '' END "
+                    f"|| '@' || to_char(finished_at, 'HH24:MI:SS.MS'), ' ' ORDER BY seq) "
+                    f"FROM {SCHEMA}.node_execution WHERE execution_id = '{execution}'")
+        print(f"   노드 기록: {nodes[0] if nodes else '없음'}")
+        history = sql(f"SELECT string_agg(event_type || COALESCE('(' || node_id || ')', '') || '@' || to_char(occurred_at, 'HH24:MI:SS.MS'), ' ' "
+                      f"ORDER BY occurred_at) FROM {SCHEMA}.execution_history WHERE execution_id = '{execution}'")
+        print(f"   이력: {history[0] if history else '없음'}")
+
+
+def running_count():
+    run = read_state("run")
+    found = sql(f"SELECT count(*) FROM {SCHEMA}.execution WHERE execution_status = 'RUNNING' "
+                f"AND input_json->>'orderId' LIKE 'LD-{run}-%'", timeout=5)
+    return None if not found else int(found[0])
+
+
+def watch(seconds):
+    started = time.time()
+    last = None
+    while True:
+        count = running_count()
+        elapsed = time.time() - started
+        if count != last:
+            print(f"{elapsed:5.0f}초: RUNNING {'확인 못 함' if count is None else str(count) + '건'}", flush=True)
+            last = count
+        if count == 0:
+            print(f"RUNNING이 모두 사라짐: 지켜보기 시작 {elapsed:.0f}초 뒤")
+            return
+        if elapsed >= seconds:
+            print(f"{seconds}초 동안 RUNNING이 남아 있음: {count}건")
+            return
+        time.sleep(5)
+
+
+def main():
+    command = sys.argv[1] if len(sys.argv) > 1 else ""
+    if command == "start":
+        rate = sys.argv[2] if len(sys.argv) > 2 else "20"
+        subprocess.run(["systemctl", "stop", "drill-flow"], capture_output=True)
+        subprocess.run(["systemctl", "reset-failed", "drill-flow"], capture_output=True)
+        if os.path.exists(LOG):
+            os.remove(LOG)
+        subprocess.run(["systemd-run", "--unit", "drill-flow", "--quiet", os.path.abspath(sys.argv[0]), "_loop", rate], check=True)
+        for _ in range(50):
+            if os.path.exists(LOG) and os.path.getsize(LOG) > 0:
+                break
+            time.sleep(0.1)
+        print(f"시작: 실행 {read_state('run')}, 대상 {URL}/run/{FLOW}")
+    elif command == "_loop":
+        run_loop(float(sys.argv[2]) if len(sys.argv) > 2 else 20.0)
+    elif command == "stop":
+        subprocess.run(["systemctl", "stop", "drill-flow"], capture_output=True)
+        print(f"멈춤: 보낸 주문 {len(read_log())}")
+    elif command == "count":
+        print(len(read_log()))
+    elif command == "first-ack-after":
+        _, _, resumed, _ = disturbance(read_log(), int(sys.argv[2]))
+        print(f"{resumed:.3f}" if resumed else "")
+    elif command == "report":
+        report(int(sys.argv[2]) if len(sys.argv) > 2 else None)
+    elif command == "running":
+        count = running_count()
+        print("확인 못 함" if count is None else count)
+    elif command == "watch":
+        watch(int(sys.argv[2]) if len(sys.argv) > 2 else 180)
+    else:
+        print(__doc__.strip().split("\n\n")[1])
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
