@@ -92,3 +92,48 @@ groups:
         annotations:
           summary: "[{% raw %}{{ $labels.server }}{% endraw %}] 베이스 백업이 {{ monitor_backup_max_age_hours }}시간 넘게 없음"
           description: "{% raw %}마지막 백업이 {{ $value | humanizeDuration }} 전{% endraw %}"
+
+  # 접속기록에서 찾는 이상. 감시 서버의 authlog-watch가 모아 둔 기록에서 실패한 시도를 센다 (어느 서버인지는 target).
+  - name: security
+    rules:
+      - alert: AuthFailuresSsh
+        expr: increase(authlog_failures_total{kind="ssh"}[5m]) >= {{ alert_ssh_failures }}
+        labels:
+          severity: warning
+        annotations:
+          summary: "[{% raw %}{{ $labels.target }}{% endraw %}] SSH 로그인 실패 반복"
+          description: "5분 안에 {{ alert_ssh_failures }}번 이상 실패했습니다. 감시 서버의 {{ log_dir }}/{% raw %}{{ $labels.target }}{% endraw %}/auth.log 에서 출발지와 계정을 확인하세요."
+
+      - alert: AuthFailuresDb
+        expr: increase(authlog_failures_total{kind="db_password"}[5m]) >= {{ alert_db_password }}
+        labels:
+          severity: warning
+        annotations:
+          summary: "[{% raw %}{{ $labels.target }}{% endraw %}] DB 비밀번호 틀림 반복"
+          description: "5분 안에 {{ alert_db_password }}번 이상 틀렸습니다. 감시 서버의 {{ log_dir }}/{% raw %}{{ $labels.target }}{% endraw %}/db.log 를 확인하세요."
+
+      # 2026-12-18 승격 뒤 백업 서버가 DB에 거부당한 일도 이 규칙이 있었다면 첫 번째에 알렸을 것이다.
+      - alert: DbConnectionRejected
+        expr: increase(authlog_failures_total{kind="db_rejected"}[5m]) >= {{ alert_db_rejected }}
+        labels:
+          severity: warning
+        annotations:
+          summary: "[{% raw %}{{ $labels.target }}{% endraw %}] 허용하지 않은 DB 접속 시도"
+          description: "접속 허용 목록(pg_hba.conf)에 없는 접속이 거부됐습니다. 감시 서버의 {{ log_dir }}/{% raw %}{{ $labels.target }}{% endraw %}/db.log 를 확인하세요."
+
+      - alert: FirewallBlocked
+        expr: increase(authlog_failures_total{kind="firewall"}[5m]) >= {{ alert_firewall_blocked }}
+        labels:
+          severity: warning
+        annotations:
+          summary: "[{% raw %}{{ $labels.target }}{% endraw %}] 방화벽이 막은 연결이 많음"
+          description: "5분 안에 {{ alert_firewall_blocked }}번 이상 막았습니다. 감시 서버의 {{ log_dir }}/{% raw %}{{ $labels.target }}{% endraw %}/firewall.log 에서 출발지(SRC)와 포트(DPT)를 확인하세요."
+
+      - alert: AuthlogWatchStopped
+        expr: time() - authlog_last_run_timestamp_seconds > 120 or absent(authlog_last_run_timestamp_seconds)
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "[{{ groups['monitor'][0] }}] 접속기록 점검이 멈춤"
+          description: "authlog-watch가 2분 넘게 결과를 쓰지 않았습니다. 이 동안의 로그인 실패는 알림이 오지 않습니다."

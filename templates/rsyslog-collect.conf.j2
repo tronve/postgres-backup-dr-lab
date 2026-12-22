@@ -1,0 +1,29 @@
+# logging.yml이 만든다. 다른 서버의 접속기록을 받아 {{ log_dir }}/<서버>/ 에 나눠 쌓는다.
+module(load="imtcp")
+template(name="LabLine" type="string" string="%TIMESTAMP:::date-rfc3339% %syslogtag%%msg:::sp-if-no-1st-sp%%msg:::drop-last-lf%\n")
+template(name="LabFile" type="string" string="{{ log_dir }}/%$.server%/%$.kind%.log")
+
+ruleset(name="lab_store") {
+  set $.kind = "auth";
+  if $syslogfacility-text == "local0" then set $.kind = "db";
+  if $syslogfacility-text == "kern" then set $.kind = "firewall";
+  action(type="omfile" dynaFile="LabFile" template="LabLine"
+         fileOwner="syslog" fileGroup="adm" fileCreateMode="0640" dirOwner="syslog" dirGroup="adm" dirCreateMode="0750")
+}
+
+# 어느 서버의 기록인지는 보낸 쪽이 적은 이름이 아니라 실제로 접속해 온 주소로 정한다 (이름은 속일 수 있음).
+ruleset(name="lab_receive") {
+  set $.server = "unknown";
+{% for h in groups['all'] | difference(groups['monitor']) %}
+  if $fromhost-ip == "{{ hostvars[h].ansible_host }}" then set $.server = "{{ h }}";
+{% endfor %}
+  call lab_store
+}
+input(type="imtcp" port="{{ log_port }}" ruleset="lab_receive")
+
+# 감시 서버 자신의 기록도 같은 곳에
+if $syslogfacility-text == "auth" or $syslogfacility-text == "authpriv"
+   or ($syslogfacility-text == "kern" and $msg contains "[UFW BLOCK]") then {
+  set $.server = "{{ inventory_hostname }}";
+  call lab_store
+}

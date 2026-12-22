@@ -102,7 +102,9 @@ lsn_to_int() { local hi=${1%%/*} lo=${1##*/}; echo $(( (16#$hi << 32) | 16#$lo )
 db_up=0
 check_db() {
   local out
-  if out=$("$PG_BIN/pg_isready" -h "$DB_HOST" -p "$DB_PORT" -t 3 2>&1); then
+  # 계정을 적지 않으면 pg_isready가 이 서비스의 OS 계정 이름으로 접속을 시도해, DB에 "허용하지 않은 접속"이 매번 남는다.
+  # 허용된 복제 계정으로 물어보면 응답 여부만 확인하고 로그인 전에 끊는다.
+  if out=$("$PG_BIN/pg_isready" -d "host=$DB_HOST port=$DB_PORT user=$REPL_USER replication=true" -t 3 2>&1); then
     db_up=1
     report db "DB 서버 응답" 0 "$DB_HOST:$DB_PORT 접속 받는 중"
   else

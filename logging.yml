@@ -1,0 +1,176 @@
+# 접속기록: 누가 언제 어디서 들어왔는지 남기고, 감시 서버(mon1)에 한 벌 더 모으고, 실패가 반복되면 알린다.
+#   서버마다  SSH 로그인과 sudo, 방화벽이 막은 연결, (DB 서버) DB 접속과 끊김
+#   mon1     {{ log_dir }}/<서버>/ 에 모아 {{ log_keep_days }}일 보관, 실패한 시도를 세어 Prometheus 지표로
+# 서버가 통째로 사라지거나 침입자가 그 서버의 기록을 지워도 감시 서버의 사본은 남는다.
+# site.yml이 부른다. 이것만 따로 실행해도 된다: ansible-playbook logging.yml
+# 새로 여는 포트는 group_vars/all/firewall.yml에 있으므로 처음 한 번은 site.yml 전체(또는 access.yml까지)를 실행한다.
+- name: 모든 서버 - 기록 도구
+  hosts: all
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: rsyslog가 이미 있는지 확인
+      ansible.builtin.command: "dpkg-query -W -f '${Status}' rsyslog"
+      register: rsyslog_check
+      changed_when: false
+      failed_when: false
+
+    - name: rsyslog 설치 (없을 때만)
+      ansible.builtin.apt:
+        name: rsyslog
+        state: present
+        update_cache: true
+        lock_timeout: 600
+      when: rsyslog_check.stdout != 'install ok installed'
+
+- name: 감시 서버 - 접속기록 모으기와 점검
+  hosts: monitor
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: 모아 둘 폴더 (관리자와 기록 도구만 읽음)
+      ansible.builtin.file:
+        path: "{{ log_dir }}"
+        state: directory
+        owner: syslog
+        group: adm
+        mode: "0750"
+
+    - name: 다른 서버의 기록 받기
+      ansible.builtin.template:
+        src: templates/rsyslog-collect.conf.j2
+        dest: /etc/rsyslog.d/10-lab-collect.conf
+        mode: "0644"
+      notify: rsyslog 재시작
+
+    - name: 보관 기간 ({{ log_keep_days }}일, 하루마다 파일을 나누고 압축)
+      ansible.builtin.copy:
+        dest: /etc/logrotate.d/central-logs
+        mode: "0644"
+        content: |
+          # logging.yml이 만든다.
+          {{ log_dir }}/*/*.log {
+              su syslog adm
+              daily
+              rotate {{ log_keep_days }}
+              missingok
+              notifempty
+              compress
+              delaycompress
+              create 0640 syslog adm
+              sharedscripts
+              postrotate
+                  /usr/lib/rsyslog/rsyslog-rotate
+              endscript
+          }
+
+    - name: 기록을 점검할 전용 계정 (기록을 읽기만 함)
+      ansible.builtin.user:
+        name: authwatch
+        system: true
+        shell: /usr/sbin/nologin
+        create_home: false
+        groups: adm
+
+    - name: 실패한 시도를 세는 프로그램 (files/authlog-watch)
+      ansible.builtin.copy:
+        src: files/authlog-watch
+        dest: /usr/local/bin/authlog-watch
+        mode: "0755"
+      notify: authlog-watch 재시작
+
+    - name: 그 서비스 등록
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/authlog-watch.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Count failed login attempts in collected logs
+          After=rsyslog.service
+
+          [Service]
+          User=authwatch
+          StateDirectory=authlog-watch
+          StateDirectoryMode=0755
+          UMask=0022
+          ExecStart=/usr/local/bin/authlog-watch {{ log_dir }} /var/lib/authlog-watch {{ groups['all'] | join(' ') }}
+          Restart=always
+          RestartSec=5
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ProtectHome=true
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: authlog-watch 재시작
+
+    - name: 서비스 켜기, 부팅 시 자동 시작
+      ansible.builtin.systemd:
+        name: authlog-watch
+        state: started
+        enabled: true
+        daemon_reload: true
+
+    - name: node_exporter가 그 지표도 내보내게 연결
+      ansible.builtin.file:
+        src: /var/lib/authlog-watch/metrics.prom
+        dest: /var/lib/prometheus/node-exporter/authlog.prom
+        state: link
+        force: true
+
+  handlers:
+    - name: rsyslog 재시작
+      ansible.builtin.shell: rsyslogd -N1 && systemctl restart rsyslog
+
+    - name: authlog-watch 재시작
+      ansible.builtin.systemd:
+        name: authlog-watch
+        state: restarted
+        daemon_reload: true
+
+- name: 나머지 서버 - 접속기록을 감시 서버로도 보내기
+  hosts: all:!monitor
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: 보낼 기록 정하기
+      ansible.builtin.template:
+        src: templates/rsyslog-forward.conf.j2
+        dest: /etc/rsyslog.d/10-lab-forward.conf
+        mode: "0644"
+      notify: rsyslog 재시작
+
+  handlers:
+    - name: rsyslog 재시작
+      ansible.builtin.shell: rsyslogd -N1 && systemctl restart rsyslog
+
+- name: DB 서버와 대기 서버 - 접속과 끊김 기록
+  hosts: db:standby
+  become: true
+  gather_facts: false
+
+  tasks:
+    # 한 줄마다 시각, 프로세스, 계정@DB, 출발지 주소(%h)가 남는다.
+    # 자기 파일(/var/log/postgresql)과 함께 rsyslog로도 보내 감시 서버까지 가게 한다.
+    - name: 무엇을 어떻게 기록할지
+      ansible.builtin.copy:
+        dest: /etc/postgresql/{{ pg_version }}/main/conf.d/60-log.conf
+        owner: postgres
+        group: postgres
+        mode: "0644"
+        content: |
+          log_connections = on
+          log_disconnections = on
+          log_line_prefix = '%m [%p] %q%u@%d %h '
+          log_destination = 'stderr,syslog'
+          syslog_facility = 'LOCAL0'
+      notify: 기록 설정 다시 읽기
+
+  handlers:
+    - name: 기록 설정 다시 읽기
+      ansible.builtin.service:
+        name: postgresql@{{ pg_version }}-main
+        state: reloaded

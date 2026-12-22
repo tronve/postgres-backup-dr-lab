@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""모아 둔 접속기록에서 "실패한 시도"를 세어 Prometheus 지표 파일로 쓴다. 감시 서버(mon1)에서 돈다.
+
+사용법: authlog-watch <기록 폴더> <상태 폴더> <서버 이름>...
+지표:   authlog_failures_total{target="<서버>", kind="ssh|db_password|db_rejected|firewall"}
+
+읽은 위치와 센 값을 상태 폴더에 남겨, 다시 시작해도 이어서 센다. 기록의 내용(계정, 주소)은 지표에 넣지 않는다.
+"""
+import json
+import os
+import re
+import sys
+import time
+
+INTERVAL = 5
+LOG_DIR, STATE_DIR, TARGETS = sys.argv[1], sys.argv[2], sys.argv[3:]
+STATE = os.path.join(STATE_DIR, "state.json")
+METRICS = os.path.join(STATE_DIR, "metrics.prom")
+
+# 파일 이름 → [(종류, 찾을 모양)]. 한 번의 시도가 두 번 세어지지 않게 접속마다 한 줄씩만 고른다.
+PATTERNS = {
+    "auth.log": [
+        # 로그인하지 못하고 끊긴 SSH 접속. 허용하지 않은 계정과 없는 계정은 "invalid user"로 남는다.
+        ("ssh", re.compile(r"sshd\S*: (?:Connection (?:closed|reset) by|Disconnected from|Disconnecting) (?:authenticating|invalid) user ")),
+        # 실패가 쌓이면 새 OpenSSH(9.8부터)는 그 주소의 접속을 잠시 바로 끊는다. 그 시도도 센다.
+        ("ssh", re.compile(r"sshd\S*: drop connection #\d+ from .*penalty")),
+    ],
+    "db.log": [
+        ("db_rejected", re.compile(r"FATAL: +no pg_hba\.conf entry for ")),
+        ("db_password", re.compile(r"FATAL: +password authentication failed for ")),
+    ],
+    "firewall.log": [
+        # 새로 연결을 여는 첫 패킷(SYN)만. 끊긴 연결의 뒤늦은 패킷은 시도가 아니다.
+        ("firewall", re.compile(r"\[UFW BLOCK\].* PROTO=TCP .* SYN URGP=")),
+    ],
+}
+
+
+def load():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {"files": {}, "counts": {}}
+
+
+def read_new(path, pos):
+    """지난번에 읽은 곳 뒤의 완성된 줄들. 날짜가 바뀌어 파일이 넘어갔으면(logrotate) 옛 파일의 나머지부터 읽는다."""
+    chunks = []
+    old = pos.get("inode")
+    try:
+        now = os.stat(path)
+    except OSError:
+        return []
+    if old is not None and old != now.st_ino:
+        try:
+            if os.stat(path + ".1").st_ino == old:
+                with open(path + ".1", "rb") as f:
+                    f.seek(pos["offset"])
+                    chunks.append(f.read())
+        except OSError:
+            pass
+        pos["offset"] = 0
+    pos["inode"] = now.st_ino
+    if now.st_size < pos.get("offset", 0):
+        pos["offset"] = 0
+    with open(path, "rb") as f:
+        f.seek(pos.get("offset", 0))
+        data = f.read()
+    end = data.rfind(b"\n") + 1
+    pos["offset"] = pos.get("offset", 0) + end
+    chunks.append(data[:end])
+    return b"".join(chunks).decode("utf-8", "replace").splitlines()
+
+
+def write(path, text):
+    with open(path + ".tmp", "w") as f:
+        f.write(text)
+    os.replace(path + ".tmp", path)
+
+
+def main():
+    state = load()
+    while True:
+        for target in TARGETS:
+            for name, patterns in PATTERNS.items():
+                key = f"{target}/{name}"
+                lines = read_new(os.path.join(LOG_DIR, target, name), state["files"].setdefault(key, {}))
+                for kind, pattern in patterns:
+                    c = f"{target}/{kind}"
+                    state["counts"][c] = state["counts"].get(c, 0) + sum(1 for line in lines if pattern.search(line))
+        write(STATE, json.dumps(state))
+        out = ["# HELP authlog_failures_total 접속기록에서 센 실패한 접속 시도",
+               "# TYPE authlog_failures_total counter"]
+        out += ['authlog_failures_total{target="%s",kind="%s"} %d' % (*c.split("/"), n) for c, n in sorted(state["counts"].items())]
+        out += ["# HELP authlog_last_run_timestamp_seconds 마지막으로 기록을 읽은 시각",
+                "# TYPE authlog_last_run_timestamp_seconds gauge",
+                "authlog_last_run_timestamp_seconds %d" % time.time()]
+        write(METRICS, "\n".join(out) + "\n")
+        time.sleep(INTERVAL)
+
+
+if __name__ == "__main__":
+    main()

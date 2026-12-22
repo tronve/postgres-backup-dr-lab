@@ -1,0 +1,19 @@
+# logging.yml이 만든다. 이 서버의 접속기록을 감시 서버로도 보낸다.
+# 감시 서버가 꺼져 있으면 디스크에 쌓아 두었다가 다시 켜지면 보낸다 (최대 200MB).
+template(name="LabForward" type="string" string="<%PRI%>%TIMESTAMP:::date-rfc3339% %HOSTNAME% %syslogtag%%msg%\n")
+ruleset(name="lab_forward" queue.type="LinkedList" queue.filename="lab_forward" queue.maxDiskSpace="200m"
+        queue.saveOnShutdown="on") {
+  action(type="omfwd" target="{{ monitor_host }}" port="{{ log_port }}" protocol="tcp" template="LabForward"
+         action.resumeRetryCount="-1" action.resumeInterval="10")
+}
+# 로그인과 sudo (sshd, su, sudo, cron)
+if $syslogfacility-text == "auth" or $syslogfacility-text == "authpriv" then call lab_forward
+# 방화벽이 막은 연결
+if $syslogfacility-text == "kern" and $msg contains "[UFW BLOCK]" then call lab_forward
+{% if group_names | intersect(['db', 'standby']) | length > 0 %}
+# PostgreSQL. 이 서버에는 PostgreSQL의 기록 파일이 따로 있으므로 여기서 끝낸다 (/var/log/syslog에 겹쳐 쌓지 않음).
+if $syslogfacility-text == "local0" then {
+  call lab_forward
+  stop
+}
+{% endif %}

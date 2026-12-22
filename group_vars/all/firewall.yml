@@ -30,6 +30,10 @@ firewall_rules:
     - { port: 9093, from: "{{ admin_host }}", why: "Mac에서 Alertmanager" }
     - { port: 9090, from: "{{ backup_host }}", why: "pg-monitor가 감시 서버 확인" }
     - { port: 9093, from: "{{ backup_host }}", why: "pg-monitor가 감시 서버 확인" }
+    - { port: "{{ log_port }}", from: "{{ db_host }}", why: "DB 서버의 접속기록 받기" }
+    - { port: "{{ log_port }}", from: "{{ standby_host }}", why: "대기 서버의 접속기록 받기" }
+    - { port: "{{ log_port }}", from: "{{ app_host }}", why: "앱 서버의 접속기록 받기" }
+    - { port: "{{ log_port }}", from: "{{ backup_host }}", why: "백업 서버의 접속기록 받기" }
 
 # SSH로 들어올 수 있는 계정. 관리 계정 말고는 backup1의 pgbackup만, 그것도 DB 서버에서 올 때만 받는다.
 ssh_allow_users:

@@ -34,6 +34,11 @@
         state: present
         update_cache: true
 
+    - name: rsyslog 설치 (접속기록을 감시 서버로 보냄. 복구 때 내려받지 않도록 미리 넣어 둠)
+      ansible.builtin.apt:
+        name: rsyslog
+        state: present
+
     - name: node_exporter 설치 (복구 때 내려받지 않도록 미리 넣어 둠, 딸린 수집 타이머들은 빼고)
       ansible.builtin.apt:
         name: prometheus-node-exporter
