@@ -71,11 +71,8 @@ if [ "$MODE" = failover ]; then
   T0=$(now)
   "$UTMCTL" stop db1 --kill
   log "사고: $(date '+%H:%M:%S') db1 강제 종료"
-  # 백업 서버의 WAL 수신은 옛 DB 서버를 따라야 한다. 새 DB 서버(db2)에 붙지 않게 멈춰 둔다 (failback.sh가 다시 켬).
-  ansible backup -b -m command -a "systemctl stop pg-receivewal" > /dev/null 2>&1 &
   ansible standby -b -m command -a /usr/local/sbin/pg-takeover | tail -n 1
   log "승격 명령 끝: 사고 $(since "$(now)" "$T0")초 뒤"
-  wait
 else
   echo db1 | ./drill-kill.sh
   T0=$(cat .drill-t0)
@@ -129,6 +126,9 @@ app_cmd "drill-flow report $N0"
 echo
 echo "기록: $LOG"
 if [ "$MODE" = failover ]; then
+  # 승격한 서버에서도 백업 서버가 WAL을 이어 받고 있는지 (서비스만 살고 백업이 끊기는 일이 실제로 있었다)
+  RECV=$(sql_on standby "SELECT count(*) FROM pg_stat_replication WHERE application_name = 'pg_receivewal' AND state = 'streaming'")
+  if [ "$RECV" = 1 ]; then log "승격 뒤 백업 서버의 WAL 수신: 이어짐"; else log "승격 뒤 백업 서버의 WAL 수신: 끊김 (확인 필요)"; fi
   echo "다음: ./failback.sh (db1을 다시 DB 서버로, db2를 대기 서버로 되돌림)"
 else
   echo "다음: ansible-playbook standby.yml (대기 서버를 복구한 DB 서버에서 다시 받음)"

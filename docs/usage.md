@@ -31,7 +31,7 @@
 | `drill-load-run.sh` | 쓰기가 들어오는 중의 사고 훈련. `failover`(db1 강제 종료 뒤 db2 승격) 또는 `restore`(db1 삭제 뒤 `recover.sh`) |
 | `files/drill-flow` | 앱 서버에 깔리는 주문 부하 도구. 주문을 계속 넣고 결과(접수가 끊긴 시간, 실행 상태, 잃은 주문, 재고와 끝난 실행 수 비교, 끝나지 않은 실행의 단계별 기록)를 정리 |
 | `drill-flow-run.sh` | 워크플로 실행 중의 사고 훈련. `failover` 또는 `restore`, 부하를 멈춘 뒤 남은 RUNNING을 지켜보고 남으면 앱 재시작 |
-| `failback.sh` | 승격 훈련 뒤 원래 구성으로 되돌리기 (db2에 승격 뒤 들어온 쓰기는 버림) |
+| `failback.sh` | 승격 훈련 뒤 원래 구성으로 되돌리기 (db2에 승격 뒤 들어온 쓰기는 버리고, 그동안의 백업과 WAL은 백업 서버의 `discarded/`로 옮긴 뒤 새 베이스 백업) |
 | `drills/` | 훈련 기록. 한 번 실행할 때마다 구간별 시간과 확인 결과가 파일 하나로 남음 |
 
 `site.yml`이 만드는 것:
@@ -50,7 +50,7 @@
 12. 앱 서버: Java 21, 실행 전용 사용자, 실행 파일, DB 접속 정보, systemd 서비스
 13. 감시 서버: Prometheus, Alertmanager, postgres_exporter(Ubuntu 저장소), Grafana(Grafana 저장소), 알림 규칙, 대시보드
 14. DB 서버: 대기 서버의 복제 접속 허용 / 앱 서버: `psql`과 훈련용 부하 도구 `drill-load`, `drill-flow`
-15. 대기 서버: PostgreSQL 17, db1을 따라 쓰는 설정(슬롯 `db2_standby`), 승격 스크립트 `pg-takeover`(승격 뒤 DB 주소 .12를 넘겨받음)와 내려놓기 스크립트 `pg-release`
+15. 대기 서버: PostgreSQL 17, db1을 따라 쓰는 설정(슬롯 `db2_standby`), 승격 스크립트 `pg-takeover`(승격 뒤 DB 주소 .12를 넘겨받고 백업용 복제 슬롯을 만듦. 백업 서버가 저절로 이어서 받음)와 내려놓기 스크립트 `pg-release`
 16. 모든 서버: 접근통제 (`access.yml`. SSH 설정, 10분 입력 없으면 끊기, 방화벽)
 
 ## 사용법
