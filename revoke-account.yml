@@ -1,0 +1,206 @@
+# 계정 회수: 떠난 사람의 계정을 모든 서버와 DB에서 한 번에 막는다.
+# 사용법: ansible-playbook revoke-account.yml -e account=<계정 이름>
+#
+#   OS 계정  비밀번호 잠금, 계정 만료, 로그인 셸 제거, 모든 그룹(sudo 포함)에서 제외, SSH 키 치움, 돌던 프로그램 종료
+#   DB 계정  로그인과 관리 권한 제거, 비밀번호 삭제, 붙어 있던 접속 종료 (대기 서버에는 복제로 전달됨)
+#
+# 계정을 지우지는 않는다. 그 계정이 만든 파일과 기록의 주인이 남아 있어야 나중에 확인할 수 있기 때문이다.
+# 승인 목록에 있는 계정은 회수하지 않는다. compliance/controls.yml의 목록에서 먼저 빼서, 누가 왜 뺐는지 커밋으로 남긴다.
+# 결과는 compliance/revocations/<시각>-<계정>.md 로 남는다. 한 서버라도 끝내지 못하면 실패로 끝난다.
+- name: 회수해도 되는 계정인지 확인
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files: [compliance/controls.yml]
+
+  tasks:
+    - name: 계정 이름 확인
+      ansible.builtin.assert:
+        that:
+          - account is defined
+          - account is match('^[a-z_][a-z0-9_-]{0,31}$')
+          - account != 'root'
+        fail_msg: "사용법: ansible-playbook revoke-account.yml -e account=<계정 이름> (영문 소문자, 숫자, _, - 만. root는 안 됨)"
+        quiet: true
+
+    - name: 승인 목록에 없는지 확인
+      ansible.builtin.assert:
+        that: account not in (approved.login_accounts.values() | flatten + approved.sudo_accounts + approved.db_login_roles)
+        fail_msg: "{{ account }} 은 승인 목록에 있습니다. 회수하려면 compliance/controls.yml의 approved에서 먼저 빼고 커밋하세요. 아무것도 바뀌지 않았습니다."
+        quiet: true
+
+- name: 서버에서 회수
+  hosts: all
+  become: true
+  gather_facts: false
+  any_errors_fatal: false
+
+  tasks:
+    - name: 이 서버에 그 계정이 있는지
+      ansible.builtin.command: "getent passwd {{ account }}"
+      register: os_account
+      changed_when: false
+      failed_when: os_account.rc not in [0, 2]
+
+    # 1000보다 작은 번호는 프로그램용 계정이다 (postgres, prometheus 등). 막으면 서비스가 멈춘다.
+    - name: 사람 계정인지, 지금 이 작업을 하는 계정이 아닌지 확인
+      ansible.builtin.assert:
+        that:
+          - os_account.stdout.split(':')[2] | int >= 1000
+          - account != ansible_user | default('')
+        fail_msg: "{{ account }} 은 프로그램용 계정이거나 지금 접속에 쓰는 계정이라 회수하지 않습니다. 이 서버는 바뀌지 않았습니다."
+        quiet: true
+      when: os_account.rc == 0
+
+    # 새로 들어올 길을 먼저 막고, 그다음에 이미 들어와 있는 것을 끊는다.
+    - name: 비밀번호 잠금, 계정 만료, 로그인 셸 제거, 모든 그룹에서 제외
+      ansible.builtin.user:
+        name: "{{ account }}"
+        password_lock: true
+        expires: 86400
+        shell: /usr/sbin/nologin
+        groups: []
+        append: false
+      when: os_account.rc == 0
+
+    - name: SSH 키 치우기 (지우지 않고 이름을 바꿈)
+      ansible.builtin.shell: |
+        f="{{ os_account.stdout.split(':')[5] }}/.ssh/authorized_keys"
+        [ -e "$f" ] || exit 0
+        mv "$f" "$f.revoked-$(date +%Y%m%d-%H%M%S)" && echo moved
+      register: key_moved
+      changed_when: "'moved' in key_moved.stdout"
+      when: os_account.rc == 0
+
+    - name: 돌고 있던 프로그램과 접속 끝내기
+      ansible.builtin.command: "pkill -KILL -u {{ account }}"
+      register: killed
+      changed_when: killed.rc == 0
+      failed_when: killed.rc not in [0, 1]
+      when: os_account.rc == 0
+
+    - name: 정말 막혔는지 확인
+      ansible.builtin.shell: |
+        bad=""
+        [ "$(passwd -S {{ account }} | cut -d' ' -f2)" = L ] || bad="$bad 비밀번호가_잠기지_않음"
+        [ "$(getent passwd {{ account }} | cut -d: -f7)" = /usr/sbin/nologin ] || bad="$bad 로그인_셸이_남음"
+        [ "$(id -Gn {{ account }} | wc -w)" = 1 ] || bad="$bad 그룹이_남음"
+        [ "$(getent shadow {{ account }} | cut -d: -f8)" = 1 ] || bad="$bad 만료되지_않음"
+        # 그룹이 아니라 이름으로 직접 준 sudo 권한은 여기서 고치지 않고 알린다
+        ! grep -rqsE '^[[:space:]]*{{ account }}[[:space:]]' /etc/sudoers /etc/sudoers.d || bad="$bad sudoers에_이름이_남음"
+        ! pgrep -u {{ account }} > /dev/null || bad="$bad 돌고_있는_프로그램이_남음"
+        [ -z "$bad" ] || { echo "$bad"; exit 1; }
+        echo ok
+      register: os_verified
+      changed_when: false
+      when: os_account.rc == 0
+
+- name: DB에서 회수
+  hosts: db:standby
+  become: true
+  gather_facts: false
+
+  tasks:
+    # 대기 서버는 읽기 전용이라 고칠 수 없고, DB 서버에서 바꾸면 복제로 따라온다.
+    - name: 쓰기를 받는 DB 서버인지
+      ansible.builtin.command:
+        argv: [runuser, -u, postgres, --, psql, -XAtc, "SELECT pg_is_in_recovery()"]
+        chdir: /tmp
+      register: in_recovery
+      changed_when: false
+
+    - name: 그 DB 계정이 있는지 (superuser면 멈춤)
+      ansible.builtin.command:
+        argv: [runuser, -u, postgres, --, psql, -XAtc, "SELECT rolsuper FROM pg_roles WHERE rolname = '{{ account }}'"]
+        chdir: /tmp
+      register: db_account
+      changed_when: false
+      failed_when: db_account.rc != 0 or db_account.stdout == 't'
+
+    - name: 로그인과 관리 권한 제거, 비밀번호 삭제, 붙어 있던 접속 종료
+      ansible.builtin.command:
+        argv:
+          - runuser
+          - -u
+          - postgres
+          - --
+          - psql
+          - -XAtq
+          - -v
+          - ON_ERROR_STOP=1
+          - -c
+          - 'ALTER ROLE "{{ account }}" NOLOGIN NOREPLICATION NOCREATEDB NOCREATEROLE PASSWORD NULL'
+          - -c
+          - "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE usename = '{{ account }}'"
+        chdir: /tmp
+      register: db_revoked
+      changed_when: true
+      when: in_recovery.stdout == 'f' and db_account.stdout != ''
+
+    - name: 정말 막혔는지 확인 (대기 서버는 복제가 따라올 때까지 최대 30초)
+      ansible.builtin.command:
+        argv: [runuser, -u, postgres, --, psql, -XAtc, "SELECT count(*) FROM pg_roles WHERE rolname = '{{ account }}' AND rolcanlogin"]
+        chdir: /tmp
+      register: db_verified
+      changed_when: false
+      until: db_verified.stdout == '0'
+      retries: 15
+      delay: 2
+
+- name: 기록
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  tasks:
+    - name: 서버별 결과 정리
+      ansible.builtin.set_fact:
+        revoke_rows: >-
+          {%- set rows = [] -%}
+          {%- for h in groups['all'] -%}
+          {%-   set v = hostvars[h] -%}
+          {%-   set a = v.os_account | default({}) -%}
+          {%-   set os = '확인 못 함 (접속 실패)' if a.rc is not defined else '계정 없음' if a.rc == 2
+                  else '막음' if (v.os_verified | default({})).stdout | default('') == 'ok' else '끝내지 못함' -%}
+          {%-   set isdb = h in groups['db'] + groups['standby'] | default([]) -%}
+          {%-   set d = v.db_account | default({}) -%}
+          {%-   set db = '-' if not isdb else '확인 못 함 (접속 실패)' if d.rc is not defined
+                  else '끝내지 못함' if (v.db_verified | default({})).stdout | default('') != '0'
+                  else '계정 없음' if d.stdout == '' else '막음' -%}
+          {%-   set _ = rows.append({'host': h, 'os': os, 'db': db}) -%}
+          {%- endfor -%}
+          {{ rows }}
+        revoke_time: "{{ '%Y-%m-%d %H:%M:%S' | strftime }}"
+
+    - name: 기록 폴더
+      ansible.builtin.file:
+        path: compliance/revocations
+        state: directory
+        mode: "0755"
+
+    - name: 기록 남기기
+      ansible.builtin.copy:
+        dest: "compliance/revocations/{{ '%Y%m%d-%H%M%S' | strftime }}-{{ account }}.md"
+        mode: "0644"
+        content: |
+          # 계정 회수: {{ account }}
+
+          - 시각: {{ revoke_time }}
+          - 실행: `ansible-playbook revoke-account.yml -e account={{ account }}`
+
+          | 서버 | OS 계정 | DB 계정 |
+          | --- | --- | --- |
+          {% for r in revoke_rows %}
+          | {{ r.host }} | {{ r.os }} | {{ r.db }} |
+          {% endfor %}
+      register: revoke_record
+
+    - name: 결과
+      ansible.builtin.debug:
+        msg: "{{ ['기록: ' ~ revoke_record.dest] + (revoke_rows | map(attribute='host') | zip(revoke_rows | map(attribute='os'), revoke_rows | map(attribute='db')) | map('join', ' / ') | list) }}"
+
+    - name: 모든 서버에서 끝났는지 확인
+      ansible.builtin.assert:
+        that: (revoke_rows | map(attribute='os') | list + revoke_rows | map(attribute='db') | list) | difference(['막음', '계정 없음', '-']) | length == 0
+        fail_msg: "끝나지 않은 서버가 있습니다. 위 표를 보고 그 서버를 켜거나 고친 뒤 같은 명령을 다시 실행하세요."
+        quiet: true

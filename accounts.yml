@@ -1,0 +1,44 @@
+# 계정: 비밀번호 기준을 정한다. 어떤 계정이 있어도 되는지는 compliance/controls.yml의 승인 목록(approved)에 있다.
+# 새로 정하거나 바꾸는 비밀번호에만 적용된다. 이미 쓰는 비밀번호와 SSH 키 로그인은 그대로다.
+# site.yml이 부른다. 이것만 따로 실행해도 된다: ansible-playbook accounts.yml
+- name: 계정 (비밀번호 기준)
+  hosts: all
+  become: true
+  gather_facts: false
+  vars:
+    password_min_length: 10   # 최소 길이
+    password_min_classes: 2   # 대문자, 소문자, 숫자, 특수문자 중 섞어야 하는 종류 수
+
+  tasks:
+    # 설정 파일만 두면 아무 일도 하지 않는다. 비밀번호를 바꿀 때 이 모듈이 불려야 기준이 적용된다.
+    - name: 비밀번호 기준을 검사하는 모듈이 있는지 확인
+      ansible.builtin.command: "dpkg-query -W -f '${Status}' libpam-pwquality"
+      register: pwquality_check
+      changed_when: false
+      failed_when: false
+
+    # 쓰지 않는 저장소(PGDG)가 동기화 중이라 갱신이 일부 실패해도, Ubuntu 저장소의 목록은 갱신되므로 넘어간다.
+    # 정말 필요한 목록이 없으면 바로 다음 설치에서 실패한다.
+    - name: 패키지 목록 갱신 (설치할 때만)
+      ansible.builtin.command: apt-get -o DPkg::Lock::Timeout=600 update
+      changed_when: false
+      failed_when: false
+      when: pwquality_check.stdout != 'install ok installed'
+
+    - name: 그 모듈 설치 (없을 때만. 설치하면 비밀번호를 바꿀 때 저절로 불림)
+      ansible.builtin.apt:
+        name: libpam-pwquality
+        state: present
+        lock_timeout: 600
+      when: pwquality_check.stdout != 'install ok installed'
+
+    # pwquality.conf.d 폴더의 값은 이 파일의 값에 밀리므로 (시험에서 확인) 이 파일에 직접 적는다.
+    - name: 비밀번호 기준 ({{ password_min_length }}자 이상, {{ password_min_classes }}종류 이상, 관리자가 정해 주는 비밀번호에도 적용)
+      ansible.builtin.lineinfile:
+        path: /etc/security/pwquality.conf
+        regexp: "^#?\\s*{{ item.key }}\\b"
+        line: "{{ item.line }}"
+      loop:
+        - { key: minlen, line: "minlen = {{ password_min_length }}" }
+        - { key: minclass, line: "minclass = {{ password_min_classes }}" }
+        - { key: enforce_for_root, line: "enforce_for_root" }

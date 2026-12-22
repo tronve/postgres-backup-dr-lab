@@ -20,6 +20,8 @@
 | `access.yml` | 접근통제. SSH는 키와 정한 계정만, 방화벽은 표에 있는 연결만. 한 대씩 적용하며 새 로그인이 안 되면 90초 안에 스스로 풀림. `site.yml`의 마지막에 불림 |
 | `logging.yml` | 접속기록. DB 접속과 끊김, SSH와 sudo, 방화벽이 막은 연결을 남기고 mon1에도 모아 365일 보관. `site.yml`이 부름 |
 | `files/authlog-watch` | mon1에서 모은 기록의 실패한 시도를 세어 지표로 내보냄. Prometheus가 이 횟수로 알림 |
+| `accounts.yml` | 새로 정하는 OS 비밀번호의 기준 (10자 이상, 2종류 이상). `site.yml`이 부름 |
+| `revoke-account.yml` | 계정 회수. 한 계정을 모든 서버와 DB에서 막고 `compliance/revocations/`에 기록을 남김 |
 | `audit.yml`, `compliance/` | ISMS-P 인증 기준 25개 항목을 직접 정한 확인 기준으로 자체 점검하고 보고서를 남김 ([설명](../compliance/README.md)) |
 | `restore.yml` | 백업 서버의 베이스 백업과 WAL로 DB 서버 복구 |
 | `template.yml` | DB 서버 견본 VM 만들기 (PostgreSQL 패키지, 시계 설정, 고정 IP만. 구성과 데이터는 넣지 않음) |
@@ -54,8 +56,9 @@
 13. 감시 서버: Prometheus, Alertmanager, postgres_exporter(Ubuntu 저장소), Grafana(Grafana 저장소), 알림 규칙, 대시보드
 14. DB 서버: 대기 서버의 복제 접속 허용 / 앱 서버: `psql`과 훈련용 부하 도구 `drill-load`, `drill-flow`
 15. 대기 서버: PostgreSQL 17, db1을 따라 쓰는 설정(슬롯 `db2_standby`), 승격 스크립트 `pg-takeover`(승격 뒤 DB 주소 .12를 넘겨받고 백업용 복제 슬롯을 만듦. 백업 서버가 저절로 이어서 받음)와 내려놓기 스크립트 `pg-release`
-16. 모든 서버: 접속기록 (`logging.yml`. rsyslog로 mon1의 `/var/log/remote/<서버>/`에 모음)
-17. 모든 서버: 접근통제 (`access.yml`. SSH 설정, 10분 입력 없으면 끊기, 방화벽)
+16. 모든 서버: 비밀번호 기준 (`accounts.yml`)
+17. 모든 서버: 접속기록 (`logging.yml`. rsyslog로 mon1의 `/var/log/remote/<서버>/`에 모음)
+18. 모든 서버: 접근통제 (`access.yml`. SSH 설정, 10분 입력 없으면 끊기, 방화벽)
 
 ## 사용법
 
@@ -83,6 +86,14 @@ sudo 비밀번호를 매번 묻지 않게 하려면 `group_vars/all/secret.yml`�
 ```bash
 ansible monitor -b -m command -a "tail -n 20 /var/log/remote/db1/auth.log"
 ```
+
+계정을 더하거나 뺄 때는 `compliance/controls.yml`의 승인 목록(`approved`)을 먼저 고쳐 커밋합니다. 목록과 실제가 다르면 `audit.yml`에서 실패로 나옵니다. 떠난 사람의 계정은 목록에서 뺀 뒤 회수합니다:
+
+```bash
+ansible-playbook revoke-account.yml -e account=<계정 이름>
+```
+
+DB 계정은 데이터와 함께 백업됩니다. 회수하기 전의 백업으로 복구하면 막았던 DB 계정이 되살아나므로, 복구한 뒤에는 `audit.yml`로 승인 목록과 비교하고 필요하면 회수를 다시 실행합니다.
 
 데이터 복구만 따로 실행:
 

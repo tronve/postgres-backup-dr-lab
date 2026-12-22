@@ -12,11 +12,24 @@
 #           비밀번호나 키의 내용은 찍지 않는다.
 
 # 승인 목록. "있어도 되는 것"을 적어 두고 실제와 비교한다.
-# 처음에는 비어 있다. 비어 있는 동안 이 목록을 쓰는 점검은 실패로 나온다 (목록이 없다는 것이 곧 빈 곳이므로).
+# 계정을 더하거나 뺄 때는 여기를 먼저 고쳐 커밋한다. 그래야 누가 언제 왜 바꿨는지 남는다. 회수는 revoke-account.yml.
 approved:
-  login_accounts: {}   # 로그인할 수 있는 OS 계정. 예) all: [root, tronve], backup: [pgbackup, postgres]
-  sudo_accounts: []    # sudo를 쓸 수 있는 계정
-  db_login_roles: []   # 로그인할 수 있는 DB 계정
+  login_accounts:      # 로그인할 수 있는 OS 계정 (서버 종류별)
+    all:
+      - root           # OS 기본. SSH로는 들어올 수 없음 (2.6.2-a)
+      - tronve         # 관리자. Mac에서 키로만 접속, Ansible도 이 계정을 씀
+    db: [postgres]     # DB를 돌리는 계정. WAL을 backup1로 보냄
+    standby: [postgres]
+    backup:
+      - pgbackup       # 백업을 받고 보관하는 계정. DB 서버에서 올 때만 SSH 허용
+      - postgres       # PostgreSQL 패키지가 만듦 (backup1은 복원 도구만 쓰고 DB는 돌리지 않음)
+  sudo_accounts:
+    - tronve           # 관리자
+  db_login_roles:
+    - postgres         # DB 관리자. 서버 안에서만 접속 (2.5.5-d)
+    - drimflow         # 앱. app1에서만 접속
+    - replicator       # 복제와 백업. backup1과 db2에서만 접속
+    - pgmon            # 감시. mon1에서만 접속, 읽기 전용
   open_ports:          # 서버가 바깥 연결을 기다려도 되는 포트. 누가 닿을 수 있는지는 group_vars/all/firewall.yml
     all: [22, 9100]
     db: [5432]
@@ -149,12 +162,13 @@ audit_checks:
 
   - id: 2.5.4-c
     control: "2.5.4"
-    title: OS 비밀번호 최소 길이 기준이 8자 이상으로 설정돼 있다
+    title: OS 비밀번호 최소 길이 기준이 8자 이상으로 설정돼 있고, 비밀번호를 바꿀 때 실제로 검사한다
     where: [all]
     cmd: |
-      v=$(cat /etc/security/pwquality.conf /etc/security/pwquality.conf.d/*.conf 2>/dev/null | sed -n 's/^[[:space:]]*minlen[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' | tail -1)
-      echo "minlen=${v:-설정 없음}"
-      [ "${v:-0}" -ge 8 ]
+      v=$(cat /etc/security/pwquality.conf.d/*.conf /etc/security/pwquality.conf 2>/dev/null | sed -n 's/^[[:space:]]*minlen[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' | tail -1)
+      pam=$(grep -cE '^password.*pam_pwquality\.so' /etc/pam.d/common-password)
+      echo "minlen=${v:-설정 없음}, 검사 모듈 $([ "$pam" -gt 0 ] && echo 켜짐 || echo 꺼짐)"
+      [ "${v:-0}" -ge 8 ] && [ "$pam" -gt 0 ]
 
   - id: 2.5.4-d
     control: "2.5.4"

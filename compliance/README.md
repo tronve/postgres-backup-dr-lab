@@ -28,6 +28,8 @@ ISMS-P 인증 기준 101개 항목 중 서버 설정과 운영 기록으로 확�
 | `compliance/controls.yml` | 대응표. 항목, 확인 기준, 확인 명령이 한곳에 있음. 승인 목록(있어도 되는 계정과 포트)도 여기에 둠 |
 | `audit.yml` | 대응표를 읽어 점검을 실행. 서버를 바꾸지 않고 읽기만 함 |
 | `templates/audit-report.md.j2` | 보고서 양식 |
+| `revoke-account.yml` | 계정 회수. 승인 목록에서 뺀 계정을 모든 서버와 DB에서 막음 |
+| `compliance/revocations/` | 회수할 때마다 남는 기록 |
 | `compliance/reports/` | 점검할 때마다 남는 보고서. 확인 기준마다 서버별 결과와 근거가 적힘 |
 
 ## 실행

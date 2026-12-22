@@ -1168,6 +1168,9 @@
         name: "postgresql@{{ pg_version }}-main"
         state: reloaded
 
+- name: 계정
+  ansible.builtin.import_playbook: accounts.yml
+
 - name: 접속기록
   ansible.builtin.import_playbook: logging.yml
 
