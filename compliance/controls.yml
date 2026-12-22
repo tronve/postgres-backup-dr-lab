@@ -1,0 +1,696 @@
+# ISMS-P 인증 기준 보호대책 25개 항목을 이 실습 서버에서 "무엇을 확인하면 지켜진 것으로 볼지"로 옮긴 대응표.
+# audit.yml이 이 파일을 읽어 그대로 실행한다. 표와 점검 코드가 한 파일이라 서로 어긋나지 않는다.
+#
+# 주의: 여기의 확인 기준은 직접 정한 것이다. 인증 심사원의 판정이 아니고, 이 서버가 인증 대상인 것도 아니다.
+#
+# 점검 하나의 꼴
+#   id      항목 번호-순번
+#   control 대응하는 ISMS-P 항목 번호
+#   title   확인 기준 (이 문장이 참이면 통과)
+#   where   어느 서버에서 확인하는지. 인벤토리 그룹 이름, all(모든 서버), local(Mac의 저장소)
+#   cmd     확인 명령. 서버를 바꾸지 않고 읽기만 한다. 끝 상태 0이면 통과, 화면에 찍은 줄은 근거로 보고서에 남는다.
+#           비밀번호나 키의 내용은 찍지 않는다.
+
+# 승인 목록. "있어도 되는 것"을 적어 두고 실제와 비교한다.
+# 처음에는 비어 있다. 비어 있는 동안 이 목록을 쓰는 점검은 실패로 나온다 (목록이 없다는 것이 곧 빈 곳이므로).
+approved:
+  login_accounts: {}   # 로그인할 수 있는 OS 계정. 예) all: [root, tronve], backup: [pgbackup, postgres]
+  sudo_accounts: []    # sudo를 쓸 수 있는 계정
+  db_login_roles: []   # 로그인할 수 있는 DB 계정
+  open_ports: {}       # 바깥에서 닿아도 되는 포트. 예) all: [22, 9100], db: [5432]
+
+# 비밀번호나 키가 들어 있는 파일 (서버 종류별). 2.5.4-a가 권한만 본다.
+secret_files:
+  db: [/var/lib/postgresql/.ssh/id_ed25519]
+  standby: [/var/lib/postgresql/.pgpass]
+  backup: [/home/pgbackup/.pgpass, /etc/pg-monitor.env]
+  app: [/etc/drimflow.env]
+  monitor: [/etc/default/prometheus-postgres-exporter, /etc/prometheus/alertmanager-discord-url, /etc/default/grafana-server]
+
+# DB에 묻는 명령의 앞부분. 결과가 비면 빈 줄, 오류면 0이 아닌 상태로 끝난다.
+psql: "cd /tmp && runuser -u postgres -- psql -XAt -v ON_ERROR_STOP=1 -c"
+prom: "curl -sf --max-time 5 http://localhost:9090/api/v1"
+# 오늘에서 30일 전 날짜 (훈련 기록 파일 이름과 비교)
+day_30_ago: "{{ '%Y%m%d' | strftime((lookup('ansible.builtin.pipe', 'date +%s') | int) - 30 * 86400) }}"
+
+audit_controls:
+  - { id: "2.5.1", name: 사용자 계정 관리 }
+  - { id: "2.5.3", name: 사용자 인증 }
+  - { id: "2.5.4", name: 비밀번호 관리 }
+  - { id: "2.5.5", name: 특수 계정 및 권한 관리 }
+  - { id: "2.5.6", name: 접근권한 검토 }
+  - { id: "2.6.1", name: 네트워크 접근 }
+  - { id: "2.6.2", name: 정보시스템 접근 }
+  - { id: "2.6.4", name: 데이터베이스 접근 }
+  - { id: "2.6.6", name: 원격접근 통제 }
+  - { id: "2.7.1", name: 암호정책 적용 }
+  - { id: "2.7.2", name: 암호키 관리 }
+  - { id: "2.9.1", name: 변경관리 }
+  - { id: "2.9.2", name: 성능 및 장애관리 }
+  - { id: "2.9.3", name: 백업 및 복구관리 }
+  - { id: "2.9.4", name: 로그 및 접속기록 관리 }
+  - { id: "2.9.5", name: 로그 및 접속기록 점검 }
+  - { id: "2.9.6", name: 시간 동기화 }
+  - { id: "2.10.5", name: 정보전송 보안 }
+  - { id: "2.10.8", name: 패치관리 }
+  - { id: "2.11.2", name: 취약점 점검 및 조치 }
+  - { id: "2.11.3", name: 이상행위 분석 및 모니터링 }
+  - { id: "2.11.4", name: 사고 대응 훈련 및 개선 }
+  - { id: "2.11.5", name: 사고 대응 및 복구 }
+  - { id: "2.12.1", name: "재해, 재난 대비 안전조치" }
+  - { id: "2.12.2", name: 재해 복구 시험 및 개선 }
+
+audit_checks:
+  # ---------------------------------------------------------------- 2.5 인증 및 권한관리
+  - id: 2.5.1-a
+    control: "2.5.1"
+    title: 로그인할 수 있는 OS 계정이 승인 목록과 같다
+    where: [all]
+    cmd: |
+      actual=$(awk -F: '$7 !~ /(nologin|false|sync|shutdown|halt)$/ {print $1}' /etc/passwd | sort | xargs)
+      approved="{{ ((approved.login_accounts.all | default([])) + (approved.login_accounts[group_names | first | default('none')] | default([]))) | unique | sort | join(' ') }}"
+      echo "실제: $actual"
+      echo "승인: ${approved:-목록 없음}"
+      [ -n "$approved" ] && [ "$actual" = "$approved" ]
+
+  - id: 2.5.1-b
+    control: "2.5.1"
+    title: 로그인할 수 있는 DB 계정이 승인 목록과 같다
+    where: [db, standby]
+    cmd: |
+      actual=$({{ psql }} "select rolname from pg_roles where rolcanlogin" | sort | xargs) || exit 2
+      approved="{{ approved.db_login_roles | default([]) | sort | join(' ') }}"
+      echo "실제: $actual"
+      echo "승인: ${approved:-목록 없음}"
+      [ -n "$approved" ] && [ "$actual" = "$approved" ]
+
+  - id: 2.5.1-c
+    control: "2.5.1"
+    title: 계정을 회수하는 절차가 코드로 있다
+    where: [local]
+    cmd: |
+      if [ -f revoke-account.yml ]; then echo "revoke-account.yml 있음"; else echo "회수 플레이북 없음"; exit 1; fi
+
+  - id: 2.5.3-a
+    control: "2.5.3"
+    title: SSH는 비밀번호 로그인을 받지 않는다 (키만)
+    where: [all]
+    cmd: |
+      v=$(sshd -T 2>/dev/null | awk '$1 == "passwordauthentication" {print $2}')
+      echo "PasswordAuthentication ${v:-확인 못 함}"
+      [ "$v" = "no" ]
+
+  - id: 2.5.3-b
+    control: "2.5.3"
+    title: 네트워크로 들어오는 DB 접속 규칙은 모두 scram-sha-256 인증이다
+    where: [db, standby]
+    cmd: |
+      bad=$({{ psql }} "select line_number || '번 줄 ' || auth_method from pg_hba_file_rules where type like 'host%' and auth_method <> 'scram-sha-256'") || exit 2
+      n=$({{ psql }} "select count(*) from pg_hba_file_rules where type like 'host%'") || exit 2
+      echo "네트워크 접속 규칙 ${n}줄, 다른 인증 방식: ${bad:-없음}"
+      [ -z "$bad" ]
+
+  - id: 2.5.3-c
+    control: "2.5.3"
+    title: DB 비밀번호는 SCRAM 방식으로만 저장돼 있다
+    where: [db, standby]
+    cmd: |
+      enc=$({{ psql }} "show password_encryption") || exit 2
+      old=$({{ psql }} "select count(*) from pg_authid where rolcanlogin and rolpassword is not null and rolpassword !~ '^SCRAM-SHA-256'") || exit 2
+      echo "password_encryption=$enc, 옛 방식으로 저장된 계정 ${old}개"
+      [ "$enc" = "scram-sha-256" ] && [ "$old" = "0" ]
+
+  - id: 2.5.4-a
+    control: "2.5.4"
+    title: 비밀번호나 키가 든 파일은 그 밖의 사용자가 읽을 수 없다
+    where: [all]
+    cmd: |
+      bad=0
+      for f in {{ secret_files[group_names | first | default('none')] | default([]) | join(' ') }}; do
+        m=$(stat -c '%a' "$f" 2>/dev/null) || { echo "없음 $f"; bad=1; continue; }
+        echo "$m $f"
+        case "$m" in *0) ;; *) bad=1 ;; esac
+      done
+      [ "$bad" -eq 0 ]
+
+  - id: 2.5.4-b
+    control: "2.5.4"
+    title: 비밀번호 파일이 저장소에 올라가 있지 않다
+    where: [local]
+    cmd: |
+      tracked=$(git ls-files group_vars/all/secret.yml secrets | xargs)
+      echo "저장소에 올라간 비밀 파일: ${tracked:-없음}"
+      [ -z "$tracked" ] && grep -qx 'group_vars/all/secret.yml' .gitignore && grep -qx 'secrets/' .gitignore
+
+  - id: 2.5.4-c
+    control: "2.5.4"
+    title: OS 비밀번호 최소 길이 기준이 8자 이상으로 설정돼 있다
+    where: [all]
+    cmd: |
+      v=$(cat /etc/security/pwquality.conf /etc/security/pwquality.conf.d/*.conf 2>/dev/null | sed -n 's/^[[:space:]]*minlen[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' | tail -1)
+      echo "minlen=${v:-설정 없음}"
+      [ "${v:-0}" -ge 8 ]
+
+  - id: 2.5.4-d
+    control: "2.5.4"
+    title: OS 비밀번호 저장 파일(/etc/shadow)은 그 밖의 사용자가 읽을 수 없다
+    where: [all]
+    cmd: |
+      m=$(stat -c '%a' /etc/shadow)
+      echo "$m $(stat -c '%U:%G' /etc/shadow) /etc/shadow"
+      case "$m" in *0) exit 0 ;; *) exit 1 ;; esac
+
+  - id: 2.5.5-a
+    control: "2.5.5"
+    title: sudo를 쓸 수 있는 계정이 승인 목록과 같다
+    where: [all]
+    cmd: |
+      actual=$( { getent group sudo | cut -d: -f4 | tr ',' '\n'; cat /etc/sudoers /etc/sudoers.d/* 2>/dev/null | awk '$1 ~ /^[a-z_][a-z0-9_-]*$/ && $2 ~ /=/ {print $1}'; } | grep -v -e '^root$' -e '^$' | sort -u | xargs)
+      approved="{{ approved.sudo_accounts | default([]) | sort | join(' ') }}"
+      echo "실제: ${actual:-없음}"
+      echo "승인: ${approved:-목록 없음}"
+      [ -n "$approved" ] && [ "$actual" = "$approved" ]
+
+  - id: 2.5.5-b
+    control: "2.5.5"
+    title: DB 관리자 권한(superuser)은 postgres 계정 하나뿐이다
+    where: [db, standby]
+    cmd: |
+      su=$({{ psql }} "select rolname from pg_roles where rolsuper" | sort | xargs) || exit 2
+      echo "superuser: $su"
+      [ "$su" = "postgres" ]
+
+  - id: 2.5.5-c
+    control: "2.5.5"
+    title: 감시 계정은 읽기 전용 감시 권한(pg_monitor)만 가진다
+    where: [db]
+    cmd: |
+      flags=$({{ psql }} "select 'super=' || rolsuper || ' createdb=' || rolcreatedb || ' createrole=' || rolcreaterole || ' replication=' || rolreplication from pg_roles where rolname = '{{ monitor_db_user }}'") || exit 2
+      member=$({{ psql }} "select g.rolname from pg_auth_members m join pg_roles g on g.oid = m.roleid join pg_roles u on u.oid = m.member where u.rolname = '{{ monitor_db_user }}'" | sort | xargs) || exit 2
+      echo "{{ monitor_db_user }}: ${flags:-계정 없음}, 소속 권한: ${member:-없음}"
+      [ "$flags" = "super=false createdb=false createrole=false replication=false" ] && [ "$member" = "pg_monitor" ]
+
+  - id: 2.5.5-d
+    control: "2.5.5"
+    title: DB 관리자 계정으로는 다른 서버에서 접속할 수 없다
+    where: [db, standby]
+    cmd: |
+      bad=$({{ psql }} "select line_number || '번 줄' from pg_hba_file_rules where type like 'host%' and address not in ('127.0.0.1', '::1') and user_name && array['postgres', 'all']") || exit 2
+      echo "관리자 계정의 원격 접속을 여는 규칙: ${bad:-없음}"
+      [ -z "$bad" ]
+
+  - id: 2.5.5-e
+    control: "2.5.5"
+    title: 관리자 번호(UID 0)를 가진 OS 계정은 root 하나뿐이다
+    where: [all]
+    cmd: |
+      u=$(awk -F: '$3 == 0 {print $1}' /etc/passwd | xargs)
+      echo "UID 0: $u"
+      [ "$u" = "root" ]
+
+  - id: 2.5.6-a
+    control: "2.5.6"
+    title: 계정과 권한을 승인 목록과 비교한 기록이 최근 7일 안에 있다
+    where: [local]
+    cmd: |
+      approved="{{ approved.db_login_roles | default([]) | join(' ') }}{{ approved.sudo_accounts | default([]) | join(' ') }}"
+      last=$(find compliance/reports -name '*.md' -mtime -7 2>/dev/null | sort | tail -1)
+      echo "승인 목록: $([ -n "$approved" ] && echo 있음 || echo 없음), 최근 7일 안의 점검 보고서: ${last:-없음}"
+      [ -n "$approved" ] && [ -n "$last" ]
+
+  # ---------------------------------------------------------------- 2.6 접근통제
+  - id: 2.6.1-a
+    control: "2.6.1"
+    title: 방화벽이 켜져 있고, 들어오는 연결은 허용한 것만 받는다
+    where: [all]
+    cmd: |
+      out=$(ufw status verbose 2>&1)
+      echo "$out" | grep -E '^(Status|Default):' | xargs
+      echo "$out" | grep -q '^Status: active' && echo "$out" | grep -q 'deny (incoming)'
+
+  - id: 2.6.1-b
+    control: "2.6.1"
+    title: 바깥에서 닿는 포트가 승인 목록과 같다
+    where: [all]
+    cmd: |
+      actual=$(ss -H -tln | awk '{print $4}' | grep -Ev '^(127\.|\[::1\])' | sed 's/.*://' | sort -un | xargs)
+      approved="{{ ((approved.open_ports.all | default([])) + (approved.open_ports[group_names | first | default('none')] | default([]))) | map('int') | unique | sort | join(' ') }}"
+      echo "열린 포트: $actual"
+      echo "승인: ${approved:-목록 없음}"
+      [ -n "$approved" ] && [ "$actual" = "$approved" ]
+
+  - id: 2.6.1-c
+    control: "2.6.1"
+    title: 지표 포트(9100)는 감시 서버에서만 닿는다 (앱 서버에서 DB 서버로 시도하면 막힌다)
+    where: [app]
+    cmd: |
+      timeout 3 bash -c '</dev/tcp/{{ db_host }}/5432' 2>/dev/null || { echo "DB 서버에 닿지 않아 확인 못 함"; exit 2; }
+      if timeout 3 bash -c '</dev/tcp/{{ db_host }}/9100' 2>/dev/null; then echo "{{ db_host }}:9100 닿음"; exit 1; else echo "{{ db_host }}:9100 막힘"; fi
+
+  - id: 2.6.2-a
+    control: "2.6.2"
+    title: SSH로 root 계정에 바로 로그인할 수 없다
+    where: [all]
+    cmd: |
+      v=$(sshd -T 2>/dev/null | awk '$1 == "permitrootlogin" {print $2}')
+      echo "PermitRootLogin ${v:-확인 못 함}"
+      [ "$v" = "no" ]
+
+  - id: 2.6.2-b
+    control: "2.6.2"
+    title: SSH로 들어올 수 있는 계정이 지정돼 있다 (AllowUsers 또는 AllowGroups)
+    where: [all]
+    cmd: |
+      v=$(sshd -T 2>/dev/null | grep -Ei '^(allowusers|allowgroups) ' | xargs)
+      echo "${v:-AllowUsers, AllowGroups 설정 없음}"
+      [ -n "$v" ]
+
+  - id: 2.6.2-c
+    control: "2.6.2"
+    title: 쓰지 않는 터미널 세션은 10분 안에 끊긴다 (TMOUT 600 이하)
+    where: [all]
+    cmd: |
+      v=$(cat /etc/profile /etc/profile.d/*.sh /etc/bash.bashrc 2>/dev/null | sed -n 's/^[[:space:]]*\(readonly \|export \|declare -rx \)\{0,1\}TMOUT=\([0-9]*\).*/\2/p' | tail -1)
+      echo "TMOUT=${v:-설정 없음}"
+      [ "${v:-0}" -gt 0 ] && [ "${v:-0}" -le 600 ]
+
+  - id: 2.6.4-a
+    control: "2.6.4"
+    title: 앱 계정의 DB 접속은 앱 서버 한 대에서만 허용된다
+    where: [db, standby]
+    cmd: |
+      n=$({{ psql }} "select count(*) from pg_hba_file_rules where type like 'host%' and '{{ app_db_user }}' = any(user_name)") || exit 2
+      wide=$({{ psql }} "select address || ' ' || netmask from pg_hba_file_rules where type like 'host%' and '{{ app_db_user }}' = any(user_name) and netmask is distinct from '255.255.255.255'") || exit 2
+      echo "앱 계정 규칙 ${n}줄, 한 대보다 넓은 범위: ${wide:-없음}"
+      [ "$n" -ge 1 ] && [ -z "$wide" ]
+
+  - id: 2.6.4-b
+    control: "2.6.4"
+    title: 다른 서버에서 오는 DB 접속 규칙은 DB와 계정을 하나씩 지정한다 (all 없음)
+    where: [db, standby]
+    cmd: |
+      bad=$({{ psql }} "select line_number || '번 줄' from pg_hba_file_rules where type like 'host%' and address not in ('127.0.0.1', '::1') and ('all' = any(database) or 'all' = any(user_name))") || exit 2
+      n=$({{ psql }} "select count(*) from pg_hba_file_rules where type like 'host%' and address not in ('127.0.0.1', '::1')") || exit 2
+      echo "원격 접속 규칙 ${n}줄, all을 쓰는 규칙: ${bad:-없음}"
+      [ -z "$bad" ]
+
+  - id: 2.6.6-a
+    control: "2.6.6"
+    title: 서버끼리의 SSH는 필요한 경로만 열려 있다 (앱 서버에서 DB 서버로 시도하면 막힌다)
+    where: [app]
+    cmd: |
+      timeout 3 bash -c '</dev/tcp/{{ db_host }}/5432' 2>/dev/null || { echo "DB 서버에 닿지 않아 확인 못 함"; exit 2; }
+      if timeout 3 bash -c '</dev/tcp/{{ db_host }}/22' 2>/dev/null; then echo "{{ db_host }}:22 닿음"; exit 1; else echo "{{ db_host }}:22 막힘"; fi
+
+  # ---------------------------------------------------------------- 2.7 암호화 적용
+  - id: 2.7.1-a
+    control: "2.7.1"
+    title: 백업 파일은 암호화해서 보관한다
+    where: [backup]
+    cmd: |
+      last=$(ls -1d {{ backup_root }}/base/base-* 2>/dev/null | sort | tail -1)
+      [ -n "$last" ] || { echo "베이스 백업 없음"; exit 2; }
+      echo "$(basename "$last"): $(ls "$last" | xargs)"
+      ! ls "$last" | grep -Eq '\.tar(\.gz)?$'
+
+  - id: 2.7.2-a
+    control: "2.7.2"
+    title: 키의 보관 위치와 교체 절차가 문서로 있다
+    where: [local]
+    cmd: |
+      if [ -f docs/key-management.md ]; then echo "docs/key-management.md 있음"; else echo "키 관리 문서 없음"; exit 1; fi
+
+  - id: 2.7.2-b
+    control: "2.7.2"
+    title: 서버의 SSH 개인 키는 주인 계정만 읽을 수 있다
+    where: [db]
+    cmd: |
+      s=$(stat -c '%a %U' /var/lib/postgresql/.ssh/id_ed25519) || exit 2
+      echo "$s /var/lib/postgresql/.ssh/id_ed25519"
+      [ "$s" = "600 postgres" ]
+
+  # ---------------------------------------------------------------- 2.9 시스템 및 서비스 운영관리
+  - id: 2.9.1-a
+    control: "2.9.1"
+    title: 서버 구성 코드에 커밋하지 않은 변경이 없다
+    where: [local]
+    cmd: |
+      out=$(git status --porcelain --untracked-files=no)
+      echo "${out:-커밋 안 된 변경 없음}" | head -5
+      [ -z "$out" ]
+
+  - id: 2.9.1-b
+    control: "2.9.1"
+    title: 훈련 기록마다 어느 버전의 절차로 했는지(커밋)가 남아 있다
+    where: [local]
+    cmd: |
+      n=$(grep -l '^절차 버전' drills/*.log 2>/dev/null | wc -l | tr -d ' ')
+      echo "절차 버전이 적힌 훈련 기록 ${n}개"
+      [ "$n" -ge 1 ]
+
+  - id: 2.9.1-c
+    control: "2.9.1"
+    title: 변경 전후 점검을 넣어 한 대씩 적용하는 절차가 코드로 있다
+    where: [local]
+    cmd: |
+      if [ -f patch.yml ]; then echo "patch.yml 있음"; else echo "한 대씩 적용하는 플레이북 없음"; exit 1; fi
+
+  - id: 2.9.2-a
+    control: "2.9.2"
+    title: 모든 서버의 지표가 감시 서버에 모이고 있다
+    where: [monitor]
+    cmd: |
+      r=$({{ prom }}/query --data-urlencode 'query=count(up{job="node"} == 1)') || { echo "Prometheus 응답 없음"; exit 2; }
+      n=$(echo "$r" | sed -n 's/.*"value":\[[^,]*,"\([0-9]*\)"\].*/\1/p')
+      echo "지표가 들어오는 서버 ${n:-0}대 / 전체 {{ groups['all'] | length }}대"
+      [ "${n:-0}" -eq {{ groups['all'] | length }} ]
+
+  - id: 2.9.2-b
+    control: "2.9.2"
+    title: 장애 알림 규칙이 있고 알림을 보내는 서비스가 살아 있다
+    where: [monitor]
+    cmd: |
+      r=$({{ prom }}/rules) || { echo "Prometheus 응답 없음"; exit 2; }
+      n=$(echo "$r" | grep -o '"type":"alerting"' | wc -l)
+      am=$(curl -sf --max-time 5 http://localhost:9093/-/healthy >/dev/null && echo 정상 || echo 응답 없음)
+      echo "알림 규칙 ${n}개, Alertmanager $am"
+      [ "$n" -ge 1 ] && [ "$am" = "정상" ]
+
+  - id: 2.9.2-c
+    control: "2.9.2"
+    title: 디스크 사용률이 알림 기준({{ monitor_disk_max_percent }}%) 아래다
+    where: [all]
+    cmd: |
+      p=$(df --output=pcent / | tail -1 | tr -dc '0-9')
+      echo "/ 사용률 ${p}%"
+      [ "$p" -lt {{ monitor_disk_max_percent }} ]
+
+  - id: 2.9.2-d
+    control: "2.9.2"
+    title: 백업 서버의 자체 점검(pg-monitor)이 돌고 있다
+    where: [backup]
+    cmd: |
+      t=$(systemctl is-active pg-monitor.timer)
+      fresh=$(find /var/lib/pg-monitor/metrics.prom -mmin -3 2>/dev/null)
+      echo "pg-monitor.timer $t, 최근 3분 안의 점검 결과: $([ -n "$fresh" ] && echo 있음 || echo 없음)"
+      [ "$t" = "active" ] && [ -n "$fresh" ]
+
+  - id: 2.9.3-a
+    control: "2.9.3"
+    title: 마지막 베이스 백업이 {{ monitor_backup_max_age_hours }}시간 안에 있다
+    where: [backup]
+    cmd: |
+      last=$(ls -1d {{ backup_root }}/base/base-* 2>/dev/null | sort | tail -1)
+      [ -n "$last" ] || { echo "베이스 백업 없음"; exit 1; }
+      age=$(( ($(date +%s) - $(stat -c %Y "$last")) / 3600 ))
+      echo "마지막 베이스 백업 $(basename "$last"), ${age}시간 전"
+      [ "$age" -lt {{ monitor_backup_max_age_hours }} ]
+
+  - id: 2.9.3-b
+    control: "2.9.3"
+    title: 매일 백업과 오래된 백업 청소가 예약돼 있다
+    where: [backup]
+    cmd: |
+      a=$(systemctl is-active pg-base-backup.timer); b=$(systemctl is-active pg-backup-prune.timer)
+      echo "pg-base-backup.timer $a, pg-backup-prune.timer $b"
+      [ "$a" = "active" ] && [ "$b" = "active" ]
+
+  - id: 2.9.3-c
+    control: "2.9.3"
+    title: 백업 서버가 변경 기록(WAL)을 실시간으로 받고 있다
+    where: [db]
+    cmd: |
+      s=$({{ psql }} "select slot_name || ' active=' || active from pg_replication_slots where slot_name = '{{ wal_slot }}'") || exit 2
+      echo "${s:-슬롯 없음}"
+      [ "$s" = "{{ wal_slot }} active=true" ]
+
+  - id: 2.9.3-d
+    control: "2.9.3"
+    title: 백업으로 실제 복구해 본 기록이 최근 30일 안에 있다
+    where: [local]
+    cmd: |
+      last=$(ls drills 2>/dev/null | grep -v failover | sed -n 's/^\([0-9]\{8\}\)-.*\.log$/\1/p' | sort | tail -1)
+      echo "마지막 복구 훈련 기록 ${last:-없음} (기준 {{ day_30_ago }} 이후)"
+      [ "${last:-0}" -ge {{ day_30_ago }} ]
+
+  - id: 2.9.3-e
+    control: "2.9.3"
+    title: 백업 사본이 다른 장소에도 있다
+    where: [local]
+    cmd: |
+      target="{{ offsite_backup_target | default('') }}"
+      echo "다른 장소의 사본: ${target:-없음 (백업 서버와 DB 서버가 같은 Mac 안의 VM)}"
+      [ -n "$target" ]
+
+  - id: 2.9.4-a
+    control: "2.9.4"
+    title: DB 접속과 접속 끊김을 기록한다
+    where: [db, standby]
+    cmd: |
+      c=$({{ psql }} "show log_connections") || exit 2
+      d=$({{ psql }} "show log_disconnections") || exit 2
+      echo "log_connections=$c, log_disconnections=$d"
+      [ "$c" != "off" ] && [ -n "$c" ] && [ "$d" = "on" ]
+
+  - id: 2.9.4-b
+    control: "2.9.4"
+    title: DB 기록 한 줄마다 시각, 계정, DB, 출발지 주소가 남는다
+    where: [db, standby]
+    cmd: |
+      p=$({{ psql }} "show log_line_prefix") || exit 2
+      echo "log_line_prefix='$p'"
+      case "$p" in *%m*|*%t*) ;; *) exit 1 ;; esac
+      case "$p" in *%u*) ;; *) exit 1 ;; esac
+      case "$p" in *%d*) ;; *) exit 1 ;; esac
+      case "$p" in *%h*|*%r*) ;; *) exit 1 ;; esac
+
+  - id: 2.9.4-c
+    control: "2.9.4"
+    title: SSH 로그인 기록이 남는다
+    where: [all]
+    cmd: |
+      n=$(journalctl -u ssh -q --no-pager --since '-1 day' 2>/dev/null | grep -c 'Accepted ')
+      echo "최근 하루의 SSH 로그인 기록 ${n}건"
+      [ "$n" -ge 1 ]
+
+  - id: 2.9.4-d
+    control: "2.9.4"
+    title: 모아 둔 기록의 보존 기간이 설정으로 정해져 있다
+    where: [monitor]
+    cmd: |
+      v=$(sed -n 's/^[[:space:]]*rotate[[:space:]]*\([0-9]*\).*/\1/p' /etc/logrotate.d/central-logs 2>/dev/null | head -1)
+      echo "보존 설정: ${v:-없음}"
+      [ -n "$v" ]
+
+  - id: 2.9.4-e
+    control: "2.9.4"
+    title: 모든 서버의 기록이 감시 서버에도 모인다 (서버가 사라지거나 기록이 지워져도 남도록)
+    where: [monitor]
+    cmd: |
+      miss=""
+      for h in {{ groups['all'] | difference(groups['monitor']) | sort | join(' ') }}; do
+        find "/var/log/remote/$h" -type f -mmin -60 2>/dev/null | grep -q . || miss="$miss $h"
+      done
+      echo "최근 1시간 기록이 감시 서버에 없는 서버:${miss:- 없음}"
+      [ -z "$miss" ]
+
+  - id: 2.9.4-f
+    control: "2.9.4"
+    title: DB 기록 파일은 그 밖의 사용자가 읽을 수 없다
+    where: [db, standby]
+    cmd: |
+      f=$(ls -1t /var/log/postgresql/*.log 2>/dev/null | head -1)
+      [ -n "$f" ] || { echo "기록 파일 없음"; exit 2; }
+      m=$(stat -c '%a' "$f")
+      echo "$m $(stat -c '%U:%G' "$f") $f"
+      case "$m" in *0) exit 0 ;; *) exit 1 ;; esac
+
+  - id: 2.9.5-a
+    control: "2.9.5"
+    title: 로그인 실패가 반복되면 알리는 규칙이 있다
+    where: [monitor]
+    cmd: |
+      r=$({{ prom }}/rules) || { echo "Prometheus 응답 없음"; exit 2; }
+      if echo "$r" | grep -q '"name":"AuthFailures'; then echo "AuthFailures 알림 규칙 있음"; else echo "로그인 실패 알림 규칙 없음"; exit 1; fi
+
+  - id: 2.9.5-b
+    control: "2.9.5"
+    title: 허용되지 않은 곳에서 온 DB 접속 시도를 알리는 규칙이 있다
+    where: [monitor]
+    cmd: |
+      r=$({{ prom }}/rules) || { echo "Prometheus 응답 없음"; exit 2; }
+      if echo "$r" | grep -q '"name":"DbConnectionRejected'; then echo "DbConnectionRejected 알림 규칙 있음"; else echo "거부된 DB 접속 알림 규칙 없음"; exit 1; fi
+
+  - id: 2.9.6-a
+    control: "2.9.6"
+    title: 시계가 표준 시각과 1초 안으로 맞아 있다
+    where: [all]
+    cmd: |
+      out=$(chronyc tracking 2>&1) || { echo "chrony 응답 없음"; exit 2; }
+      echo "$out" | grep -E '^(Leap status|System time)' | xargs
+      echo "$out" | grep -q '^Leap status *: Normal' && echo "$out" | awk '/^System time/ {exit !($4 < 1.0)}'
+
+  - id: 2.9.6-b
+    control: "2.9.6"
+    title: 시계가 크게 어긋나면 한 번에 맞추도록 설정돼 있다
+    where: [all]
+    cmd: |
+      v=$(grep -E '^makestep' /etc/chrony/chrony.conf | tail -1)
+      echo "${v:-makestep 설정 없음}"
+      [ "$v" = "makestep 1 -1" ]
+
+  # ---------------------------------------------------------------- 2.10 시스템 및 서비스 보안관리
+  - id: 2.10.5-a
+    control: "2.10.5"
+    title: 다른 서버에서 오는 DB 접속 규칙은 모두 TLS를 요구한다 (hostssl)
+    where: [db, standby]
+    cmd: |
+      ssl=$({{ psql }} "show ssl") || exit 2
+      plain=$({{ psql }} "select count(*) from pg_hba_file_rules where type = 'host' and address not in ('127.0.0.1', '::1')") || exit 2
+      echo "ssl=$ssl, TLS 없이도 되는 원격 접속 규칙 ${plain}줄"
+      [ "$ssl" = "on" ] && [ "$plain" = "0" ]
+
+  - id: 2.10.5-b
+    control: "2.10.5"
+    title: 지금 붙어 있는 원격 DB 접속이 모두 암호화돼 있다
+    where: [db]
+    cmd: |
+      list=$({{ psql }} "select distinct a.usename || '@' || host(a.client_addr) || ' ssl=' || s.ssl from pg_stat_ssl s join pg_stat_activity a using (pid) where a.client_addr is not null order by 1") || exit 2
+      [ -n "$list" ] || { echo "지금 붙어 있는 원격 접속이 없어 확인 못 함"; exit 2; }
+      echo "$list"
+      ! echo "$list" | grep -q 'ssl=false'
+
+  - id: 2.10.8-a
+    control: "2.10.8"
+    title: 보안 업데이트 자동 적용이 켜져 있다
+    where: [all]
+    cmd: |
+      v=$(apt-config dump APT::Periodic::Unattended-Upgrade 2>/dev/null | grep -o '"[0-9]*"' | tr -d '"')
+      t=$(systemctl is-active apt-daily-upgrade.timer)
+      echo "Unattended-Upgrade=${v:-설정 없음}, apt-daily-upgrade.timer $t"
+      [ "${v:-0}" -ge 1 ] && [ "$t" = "active" ]
+
+  - id: 2.10.8-b
+    control: "2.10.8"
+    title: 밀린 보안 업데이트가 없다
+    where: [all]
+    cmd: |
+      n=$(apt list --upgradable 2>/dev/null | grep -c -- '-security')
+      echo "밀린 보안 업데이트 ${n}개"
+      [ "$n" -eq 0 ]
+
+  - id: 2.10.8-c
+    control: "2.10.8"
+    title: 다시 시작해야 적용되는 패치가 남아 있지 않다
+    where: [all]
+    cmd: |
+      if [ -f /var/run/reboot-required ]; then echo "재부팅 필요 표시 있음"; exit 1; else echo "재부팅 필요 표시 없음"; fi
+
+  # ---------------------------------------------------------------- 2.11 사고 예방 및 대응
+  - id: 2.11.2-a
+    control: "2.11.2"
+    title: 보안 설정 점검(이 점검)을 한 기록이 최근 7일 안에 있다
+    where: [local]
+    cmd: |
+      last=$(find compliance/reports -name '*.md' -mtime -7 2>/dev/null | sort | tail -1)
+      echo "최근 7일 안의 점검 보고서: ${last:-없음}"
+      [ -n "$last" ]
+
+  - id: 2.11.2-b
+    control: "2.11.2"
+    title: 알려진 취약점(CVE) 점검을 한 기록이 최근 7일 안에 있다
+    where: [local]
+    cmd: |
+      last=$(find compliance/reports -name 'cve-*' -mtime -7 2>/dev/null | sort | tail -1)
+      echo "최근 7일 안의 CVE 점검 결과: ${last:-없음}"
+      [ -n "$last" ]
+
+  - id: 2.11.3-a
+    control: "2.11.3"
+    title: 감시 자체가 멈추면 알리는 규칙이 있다 (감시 서버와 백업 서버가 서로 확인)
+    where: [monitor]
+    cmd: |
+      r=$({{ prom }}/rules) || { echo "Prometheus 응답 없음"; exit 2; }
+      if echo "$r" | grep -q '"name":"PgMonitorStopped"'; then echo "PgMonitorStopped 알림 규칙 있음"; else echo "규칙 없음"; exit 1; fi
+
+  - id: 2.11.3-b
+    control: "2.11.3"
+    title: 로그인 실패와 거부된 접속의 횟수가 감시 서버에 지표로 모인다
+    where: [monitor]
+    cmd: |
+      r=$({{ prom }}/query --data-urlencode 'query=count(authlog_failures_total)') || { echo "Prometheus 응답 없음"; exit 2; }
+      if echo "$r" | grep -q '"value"'; then echo "authlog_failures_total 지표 있음"; else echo "보안 이상 지표 없음"; exit 1; fi
+
+  - id: 2.11.4-a
+    control: "2.11.4"
+    title: 사고 훈련을 한 기록이 최근 30일 안에 있다
+    where: [local]
+    cmd: |
+      last=$(ls drills 2>/dev/null | sed -n 's/^\([0-9]\{8\}\)-.*\.log$/\1/p' | sort | tail -1)
+      n=$(ls drills 2>/dev/null | grep -c '\.log$')
+      echo "훈련 기록 ${n}개, 마지막 ${last:-없음} (기준 {{ day_30_ago }} 이후)"
+      [ "${last:-0}" -ge {{ day_30_ago }} ]
+
+  - id: 2.11.4-b
+    control: "2.11.4"
+    title: 알림을 받고 대응하기까지의 시간을 잰 훈련 기록이 있다
+    where: [local]
+    cmd: |
+      n=$(grep -l '사고 [0-9]*초 뒤 알림' drills/*.log 2>/dev/null | wc -l | tr -d ' ')
+      echo "알림 시간이 적힌 훈련 기록 ${n}개"
+      [ "$n" -ge 1 ]
+
+  - id: 2.11.5-a
+    control: "2.11.5"
+    title: 복구 절차가 명령 하나로 실행되게 준비돼 있다
+    where: [local]
+    cmd: |
+      if [ -x recover.sh ]; then echo "recover.sh 실행 가능"; else echo "recover.sh 없음 또는 실행 권한 없음"; exit 1; fi
+
+  - id: 2.11.5-b
+    control: "2.11.5"
+    title: 사고 알림을 보낼 곳이 설정돼 있고 보내는 서비스가 살아 있다
+    where: [monitor]
+    cmd: |
+      url=$([ -s /etc/prometheus/alertmanager-discord-url ] && echo 있음 || echo 없음)
+      am=$(curl -sf --max-time 5 http://localhost:9093/-/healthy >/dev/null && echo 정상 || echo 응답 없음)
+      echo "알림 주소 $url, Alertmanager $am"
+      [ "$url" = "있음" ] && [ "$am" = "정상" ]
+
+  # ---------------------------------------------------------------- 2.12 재해복구
+  - id: 2.12.1-a
+    control: "2.12.1"
+    title: 대기 서버가 DB 서버를 실시간으로 따라 쓰고 있다
+    where: [db]
+    cmd: |
+      s=$({{ psql }} "select application_name || ' ' || state || ' ' || sync_state from pg_stat_replication where application_name = '{{ standby_name }}'") || exit 2
+      echo "${s:-대기 서버가 붙어 있지 않음}"
+      case "$s" in "{{ standby_name }} streaming "*) exit 0 ;; *) exit 1 ;; esac
+
+  - id: 2.12.1-b
+    control: "2.12.1"
+    title: 복구 목표 시간과 허용할 데이터 손실 범위가 목표로 적혀 있다
+    where: [local]
+    cmd: |
+      f=$(grep -lE 'RTO|복구 목표' README.md docs/*.md 2>/dev/null | xargs)
+      echo "목표가 적힌 문서: ${f:-없음 (측정값만 있고 목표는 정하지 않음)}"
+      [ -n "$f" ]
+
+  - id: 2.12.2-a
+    control: "2.12.2"
+    title: 마지막 복구 훈련이 복구 뒤 데이터 확인까지 통과했다
+    where: [local]
+    cmd: |
+      last=$(ls drills/*.log 2>/dev/null | grep -v -e failover -e restore | sort | tail -1)
+      [ -n "$last" ] || { echo "복구 훈련 기록 없음"; exit 1; }
+      echo "$last: $(grep -c '^검증 통과' "$last")번 검증 통과, $(grep '^끝 1' "$last" | head -1)"
+      grep -q '^검증 통과' "$last"
+
+  - id: 2.12.2-b
+    control: "2.12.2"
+    title: 훈련에서 찾은 문제와 고친 내용이 문서로 남아 있다
+    where: [local]
+    cmd: |
+      n=$(grep -c '운영 중 발견' docs/experiments.md 2>/dev/null)
+      echo "docs/experiments.md의 '운영 중 발견' ${n:-0}곳"
+      [ "${n:-0}" -ge 1 ]

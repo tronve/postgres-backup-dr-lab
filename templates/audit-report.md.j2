@@ -1,0 +1,34 @@
+{% set word = {'pass': '통과', 'fail': '실패', 'unknown': '확인 못 함'} %}
+# 보안 점검 보고서 {{ audit_when }}
+
+ISMS-P 인증 기준의 보호대책 {{ audit_controls_out | length }}개 항목을, 직접 정한 확인 기준 {{ audit_checks_out | length }}개로 점검한 결과입니다.
+확인 기준은 `compliance/controls.yml`에 있고 `ansible-playbook audit.yml`이 서버를 바꾸지 않고 읽기만 해서 만듭니다. 인증 심사 결과가 아닙니다.
+
+- 절차 버전: {{ audit_commit }}{{ ' (커밋 안 된 변경 있음)' if audit_dirty else '' }}
+- 확인 기준: 통과 {{ audit_checks_out | selectattr('state', 'equalto', 'pass') | list | length }}, 실패 {{ audit_checks_out | selectattr('state', 'equalto', 'fail') | list | length }}, 확인 못 함 {{ audit_checks_out | selectattr('state', 'equalto', 'unknown') | list | length }} (전체 {{ audit_checks_out | length }})
+- 항목: 충족 {{ audit_controls_out | selectattr('verdict', 'equalto', '충족') | list | length }}, 부분 {{ audit_controls_out | selectattr('verdict', 'equalto', '부분') | list | length }}, 미충족 {{ audit_controls_out | selectattr('verdict', 'equalto', '미충족') | list | length }}, 확인 못 함 {{ audit_controls_out | selectattr('verdict', 'equalto', '확인 못 함') | list | length }} (전체 {{ audit_controls_out | length }})
+
+확인 기준 하나는 해당하는 서버 모두에서 통과해야 통과입니다. 항목은 딸린 확인 기준이 모두 통과면 충족, 하나도 통과하지 못하면 미충족, 그 사이는 부분입니다.
+
+## 항목별 결과
+
+| 항목 | 판정 | 통과한 확인 기준 |
+| --- | --- | --- |
+{% for k in audit_controls_out %}
+| {{ k.id }} {{ k.name }} | {{ k.verdict }} | {{ k.passed }} / {{ k.total }} |
+{% endfor %}
+
+## 확인 기준별 근거
+{% for k in audit_controls_out %}
+
+### {{ k.id }} {{ k.name }}: {{ k.verdict }}
+
+{% for c in audit_checks_out if c.control == k.id %}
+- {{ word[c.state] }} **{{ c.id }}** {{ c.title }}
+{% for r in c.rows %}
+{% set st = 'pass' if r.rc == 0 else ('fail' if r.rc == 1 else 'unknown') %}
+{% set ev = ((r.out if r.out | length > 0 else r.err[-1:]) | join(' / ') | replace('`', "'") | truncate(300, true, '…')) %}
+  - {{ r.host }} {{ word[st] }}{{ ': `' + ev + '`' if ev | length > 0 else '' }}
+{% endfor %}
+{% endfor %}
+{% endfor %}

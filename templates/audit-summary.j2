@@ -1,0 +1,6 @@
+보고서: compliance/reports/{{ audit_stamp }}.md
+확인 기준 {{ audit_checks_out | length }}개: 통과 {{ audit_checks_out | selectattr('state', 'equalto', 'pass') | list | length }}, 실패 {{ audit_checks_out | selectattr('state', 'equalto', 'fail') | list | length }}, 확인 못 함 {{ audit_checks_out | selectattr('state', 'equalto', 'unknown') | list | length }}
+항목 {{ audit_controls_out | length }}개: 충족 {{ audit_controls_out | selectattr('verdict', 'equalto', '충족') | list | length }}, 부분 {{ audit_controls_out | selectattr('verdict', 'equalto', '부분') | list | length }}, 미충족 {{ audit_controls_out | selectattr('verdict', 'equalto', '미충족') | list | length }}, 확인 못 함 {{ audit_controls_out | selectattr('verdict', 'equalto', '확인 못 함') | list | length }}
+{% for k in audit_controls_out %}
+{{ k.id }} {{ k.name }}: {{ k.verdict }} ({{ k.passed }}/{{ k.total }})
+{% endfor %}

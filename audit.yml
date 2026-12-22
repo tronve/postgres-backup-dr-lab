@@ -1,0 +1,128 @@
+# ISMS-P 인증 기준 항목으로 서버를 스스로 점검한다. 서버를 바꾸지 않고 읽기만 한다.
+# 사용법: ansible-playbook audit.yml
+# 무엇을 확인하는지는 compliance/controls.yml(대응표)에 있고, 결과는 compliance/reports/<시각>.md 로 남는다.
+# 꺼져 있는 서버가 있으면 그 서버의 점검은 "확인 못 함"으로 적힌다.
+
+- name: 서버에서 확인 (읽기만 함)
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - compliance/controls.yml
+
+  tasks:
+    # 꺼져 있는 서버는 여기서 한 번만 기다리고 빠진다. 그 서버의 점검은 보고서에 "확인 못 함"으로 적힌다.
+    - name: 서버에 접속되는지 확인
+      ansible.builtin.ping:
+
+    - name: 이 서버에 해당하는 점검 실행
+      ansible.builtin.shell: "{{ item.cmd }}"
+      args:
+        executable: /bin/bash
+      environment:
+        LC_ALL: C.UTF-8
+      loop: "{{ audit_checks }}"
+      loop_control:
+        label: "{{ item.id }}"
+      when: (item.where | intersect(group_names + ['all'])) | length > 0
+      register: audit_run
+      changed_when: false
+      failed_when: false
+
+- name: 저장소에서 확인하고 보고서 쓰기 (Mac)
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: false
+  vars_files:
+    - compliance/controls.yml
+
+  tasks:
+    - name: 저장소와 훈련 기록으로 확인하는 점검 실행
+      ansible.builtin.shell: "{{ item.cmd }}"
+      args:
+        chdir: "{{ playbook_dir }}"
+        executable: /bin/bash
+      loop: "{{ audit_checks | selectattr('where', 'contains', 'local') | list }}"
+      loop_control:
+        label: "{{ item.id }}"
+      register: local_run
+      changed_when: false
+      failed_when: false
+
+    # 결과를 (점검, 서버) 한 쌍마다 한 줄로 편다. state: pass(통과) / fail(실패) / unknown(확인 못 함)
+    #   끝 상태 0 = 통과, 1 = 실패, 그 밖 = 명령 자체가 돌지 못함(확인 못 함). 접속하지 못한 서버도 확인 못 함.
+    - name: 결과 모으기
+      ansible.builtin.set_fact:
+        audit_rows: >-
+          {%- set rows = [] -%}
+          {%- for r in local_run.results -%}
+          {%-   set _ = rows.append({'id': r.item.id, 'host': 'Mac', 'rc': r.rc | default(99), 'out': r.stdout_lines | default([]), 'err': r.stderr_lines | default([])}) -%}
+          {%- endfor -%}
+          {%- for h in groups['all'] | sort -%}
+          {%-   set done = (hostvars[h].audit_run | default({})).results | default([]) -%}
+          {%-   if done | length > 0 -%}
+          {%-     for r in done if r is not skipped -%}
+          {%-       set _ = rows.append({'id': r.item.id, 'host': h, 'rc': r.rc | default(99), 'out': (['서버에 접속하지 못함'] if (r.unreachable | default(false)) else (r.stdout_lines | default([]))), 'err': r.stderr_lines | default([])}) -%}
+          {%-     endfor -%}
+          {%-   else -%}
+          {%-     for c in audit_checks if (c.where | intersect(hostvars[h].group_names + ['all'])) | length > 0 -%}
+          {%-       set _ = rows.append({'id': c.id, 'host': h, 'rc': 255, 'out': ['서버에 접속하지 못함'], 'err': []}) -%}
+          {%-     endfor -%}
+          {%-   endif -%}
+          {%- endfor -%}
+          {{ rows }}
+        audit_stamp: "{{ lookup('ansible.builtin.pipe', 'date +%Y%m%d-%H%M%S') }}"
+        audit_when: "{{ lookup('ansible.builtin.pipe', 'date \"+%Y-%m-%d %H:%M:%S\"') }}"
+        audit_commit: "{{ lookup('ansible.builtin.pipe', 'git -C ' + (playbook_dir | quote) + ' rev-parse --short HEAD') }}"
+        audit_dirty: "{{ lookup('ansible.builtin.pipe', 'git -C ' + (playbook_dir | quote) + ' status --porcelain --untracked-files=no') | length > 0 }}"
+
+    # 확인 기준 하나는 해당 서버 모두에서 통과해야 통과. 항목은 딸린 확인 기준이 모두 통과면 충족, 하나도 없으면 미충족, 그 사이는 부분.
+    - name: 판정
+      ansible.builtin.set_fact:
+        audit_checks_out: >-
+          {%- set outc = [] -%}
+          {%- for c in audit_checks -%}
+          {%-   set rows = audit_rows | selectattr('id', 'equalto', c.id) | list -%}
+          {%-   set rcs = rows | map(attribute='rc') | list -%}
+          {%-   if rcs | select('equalto', 1) | list | length > 0 -%}{%- set st = 'fail' -%}
+          {%-   elif rcs | length == 0 or rcs | reject('equalto', 0) | list | length > 0 -%}{%- set st = 'unknown' -%}
+          {%-   else -%}{%- set st = 'pass' -%}
+          {%-   endif -%}
+          {%-   set _ = outc.append({'id': c.id, 'control': c.control, 'title': c.title, 'state': st, 'rows': rows}) -%}
+          {%- endfor -%}
+          {{ outc }}
+
+    - name: 항목별 판정
+      ansible.builtin.set_fact:
+        audit_controls_out: >-
+          {%- set outk = [] -%}
+          {%- for k in audit_controls -%}
+          {%-   set cs = audit_checks_out | selectattr('control', 'equalto', k.id) | list -%}
+          {%-   set np = cs | selectattr('state', 'equalto', 'pass') | list | length -%}
+          {%-   set nf = cs | selectattr('state', 'equalto', 'fail') | list | length -%}
+          {%-   set nu = cs | selectattr('state', 'equalto', 'unknown') | list | length -%}
+          {%-   if cs | length > 0 and np == cs | length -%}{%- set verdict = '충족' -%}
+          {%-   elif nu > 0 and nf == 0 -%}{%- set verdict = '확인 못 함' -%}
+          {%-   elif np == 0 -%}{%- set verdict = '미충족' -%}
+          {%-   else -%}{%- set verdict = '부분' -%}
+          {%-   endif -%}
+          {%-   set _ = outk.append({'id': k.id, 'name': k.name, 'verdict': verdict, 'passed': np, 'total': cs | length}) -%}
+          {%- endfor -%}
+          {{ outk }}
+
+    - name: 보고서 폴더
+      ansible.builtin.file:
+        path: "{{ playbook_dir }}/compliance/reports"
+        state: directory
+        mode: "0755"
+
+    - name: 보고서 쓰기
+      ansible.builtin.template:
+        src: templates/audit-report.md.j2
+        dest: "{{ playbook_dir }}/compliance/reports/{{ audit_stamp }}.md"
+        mode: "0644"
+
+    - name: 요약
+      ansible.builtin.debug:
+        msg: "{{ lookup('ansible.builtin.template', 'templates/audit-summary.j2') | trim | split('\n') }}"
