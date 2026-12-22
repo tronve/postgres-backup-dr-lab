@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# access.yml이 만든다. 손으로 고치지 말고 group_vars/all/firewall.yml을 고칠 것.
+# 이 서버의 방화벽을 표대로 처음부터 다시 만든다. 표에서 지운 줄은 서버에서도 사라진다.
+set -euo pipefail
+ufw --force reset > /dev/null
+ufw default deny incoming > /dev/null
+ufw default allow outgoing > /dev/null
+{% for r in firewall_rules.all + (firewall_rules[group_names | first] | default([])) %}
+ufw allow proto tcp from {{ r.from }} to any port {{ r.port }} comment '{{ r.why }}' > /dev/null
+{% endfor %}
+ufw logging low > /dev/null
+ufw --force enable > /dev/null
+# 끝까지 성공했을 때만 남기는 표시. 중간에 멈췄다면 access.yml이 다음 실행 때 다시 적용한다.
+sha256sum "$0" | cut -d' ' -f1 > /var/lib/lab-firewall.applied
+ufw status

@@ -1,0 +1,100 @@
+# 접근통제: 누가 어디서 들어올 수 있는지를 서버마다 좁힌다.
+#   SSH     키로만, 정한 계정만, root는 불가 / 아무 입력이 없는 터미널은 10분 뒤 끊김
+#   방화벽  group_vars/all/firewall.yml의 표에 있는 연결만 받음 (ufw)
+# site.yml의 마지막에 불린다. 이것만 따로 실행해도 된다.
+# 사용법: ansible-playbook access.yml
+#
+# 스스로를 막는 사고에 대비한 순서 (한 대씩):
+#   90초 뒤 푸는 예약 → 적용 → Mac에서 새로 SSH 로그인 시도 → 성공하면 예약 취소
+#   로그인이 안 되면 여기서 멈춘다. 그 서버는 90초 안에 스스로 방화벽을 끄고 SSH 설정을 되돌린다. 다음 서버는 건드리지 않는다.
+- name: 접근통제 (SSH와 방화벽, 한 대씩)
+  hosts: all
+  serial: 1
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: 이 서버가 보는 접속자 주소
+      ansible.builtin.command: printenv SSH_CONNECTION
+      become: false
+      register: ssh_conn
+      changed_when: false
+
+    - name: 그 주소가 허용 목록의 관리 주소와 같은지 확인 (다르면 바꾸기 전에 멈춤)
+      ansible.builtin.assert:
+        that: ssh_conn.stdout.split() | first == admin_host
+        fail_msg: >-
+          접속해 온 주소는 {{ ssh_conn.stdout.split() | first }} 인데 group_vars/all/firewall.yml의 admin_host는 {{ admin_host }} 입니다.
+          admin_host를 고친 뒤 다시 실행하세요. 이 서버는 아직 아무것도 바뀌지 않았습니다.
+        quiet: true
+
+    - name: 아무 입력이 없는 터미널 끊기
+      ansible.builtin.copy:
+        dest: /etc/profile.d/lab-timeout.sh
+        mode: "0644"
+        content: |
+          # access.yml이 만든다. bash가 이 시간(초) 동안 입력이 없으면 스스로 끝난다.
+          TMOUT={{ session_timeout_sec }}
+          readonly TMOUT
+          export TMOUT
+
+    - name: 적용할 SSH 설정을 서버에 두기 (아직 쓰이지 않음)
+      ansible.builtin.template:
+        src: templates/lab-sshd.conf.j2
+        dest: /etc/ssh/lab-sshd.conf
+        mode: "0644"
+
+    - name: 방화벽을 표대로 만드는 스크립트 두기 (아직 실행하지 않음)
+      ansible.builtin.template:
+        src: templates/lab-firewall.sh.j2
+        dest: /usr/local/sbin/lab-firewall
+        mode: "0755"
+
+    - name: 지금 서버가 이 설정대로인지 확인
+      ansible.builtin.shell: |
+        cmp -s /etc/ssh/lab-sshd.conf /etc/ssh/sshd_config.d/00-lab.conf &&
+        [ "$(cat /var/lib/lab-firewall.applied 2>/dev/null)" = "$(sha256sum /usr/local/sbin/lab-firewall | cut -d' ' -f1)" ] &&
+        ufw status | grep -q '^Status: active'
+      register: access_now
+      changed_when: false
+      failed_when: false
+
+    - name: 적용
+      when: access_now.rc != 0
+      block:
+        - name: 90초 뒤 푸는 예약 (새 로그인이 안 될 때를 대비)
+          ansible.builtin.shell: |
+            systemctl stop lab-access-rollback.timer lab-access-rollback.service 2>/dev/null
+            systemctl reset-failed lab-access-rollback.service 2>/dev/null
+            systemd-run --unit=lab-access-rollback --on-active=90 --timer-property=AccuracySec=1s \
+              /bin/sh -c 'ufw disable; rm -f /etc/ssh/sshd_config.d/00-lab.conf; systemctl try-reload-or-restart ssh'
+
+        - name: SSH 설정 적용 (문법과 실제로 쓰일 값을 확인한 뒤)
+          ansible.builtin.shell: |
+            set -e
+            cp /etc/ssh/lab-sshd.conf /etc/ssh/sshd_config.d/00-lab.conf
+            sshd -t
+            sshd -T | grep -qx 'passwordauthentication no'
+            sshd -T | grep -qx 'permitrootlogin no'
+            systemctl try-reload-or-restart ssh
+
+        - name: 방화벽 적용
+          ansible.builtin.command: /usr/local/sbin/lab-firewall
+          register: fw
+
+        - name: Mac에서 새로 로그인되는지 확인 (열려 있던 연결을 다시 쓰지 않음)
+          ansible.builtin.command: >-
+            ssh -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=no -o ControlPath=none
+            -i {{ ansible_ssh_private_key_file | expanduser }} {{ ansible_user }}@{{ ansible_host }} true
+          delegate_to: localhost
+          become: false
+          vars:
+            ansible_connection: local
+          changed_when: false
+
+        - name: 예약 취소
+          ansible.builtin.command: systemctl stop lab-access-rollback.timer
+
+        - name: 이 서버가 받는 연결
+          ansible.builtin.debug:
+            var: fw.stdout_lines

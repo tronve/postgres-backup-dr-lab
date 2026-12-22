@@ -17,7 +17,12 @@ approved:
   login_accounts: {}   # 로그인할 수 있는 OS 계정. 예) all: [root, tronve], backup: [pgbackup, postgres]
   sudo_accounts: []    # sudo를 쓸 수 있는 계정
   db_login_roles: []   # 로그인할 수 있는 DB 계정
-  open_ports: {}       # 바깥에서 닿아도 되는 포트. 예) all: [22, 9100], db: [5432]
+  open_ports:          # 서버가 바깥 연결을 기다려도 되는 포트. 누가 닿을 수 있는지는 group_vars/all/firewall.yml
+    all: [22, 9100]
+    db: [5432]
+    standby: [5432]
+    app: [8080]
+    monitor: [3000, 9090, 9093]
 
 # 비밀번호나 키가 들어 있는 파일 (서버 종류별). 2.5.4-a가 권한만 본다.
 secret_files:

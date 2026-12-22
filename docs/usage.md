@@ -8,6 +8,7 @@
 | --- | --- |
 | `inventory.ini` | 서버 목록 (그룹 `db`, `backup`, `app`, `monitor`, `standby`) |
 | `group_vars/all/main.yml` | 공통 변수 (버전, 경로, 보관 개수) |
+| `group_vars/all/firewall.yml` | 서버끼리 허용하는 연결의 표, SSH로 들어올 수 있는 계정. `access.yml`이 읽음 |
 | `group_vars/all/secret.yml` | 복제 계정과 앱 계정 비밀번호, 서버의 sudo 비밀번호, 알림 웹훅 주소. Git에 올리지 않음 (`.gitignore`) |
 | `files/drimflow-demo.jar` | 앱 실행 파일. 따로 빌드해서 넣으며 Git에 올리지 않음 |
 | `files/pg-monitor` | 백업 서버에서 30초마다 도는 점검. 이상이 이어지면 웹훅으로 알림, 결과를 지표 파일로도 씀 |
@@ -15,6 +16,8 @@
 | `templates/` | 감시 서버의 Prometheus 수집 설정, 알림 규칙, Alertmanager 설정 |
 | `secrets/` | 감시용 DB 계정과 Grafana 관리자 비밀번호. 처음 실행할 때 무작위로 만들어지며 Git에 올리지 않음 |
 | `site.yml` | 모든 서버의 전체 구성 |
+| `access.yml` | 접근통제. SSH는 키와 정한 계정만, 방화벽은 표에 있는 연결만. 한 대씩 적용하며 새 로그인이 안 되면 90초 안에 스스로 풀림. `site.yml`의 마지막에 불림 |
+| `audit.yml`, `compliance/` | ISMS-P 인증 기준 25개 항목을 직접 정한 확인 기준으로 자체 점검하고 보고서를 남김 ([설명](../compliance/README.md)) |
 | `restore.yml` | 백업 서버의 베이스 백업과 WAL로 DB 서버 복구 |
 | `template.yml` | DB 서버 견본 VM 만들기 (PostgreSQL 패키지, 시계 설정, 고정 IP만. 구성과 데이터는 넣지 않음) |
 | `recover.sh` | DB 서버가 사라졌을 때의 복구 전체를 순서대로 실행하고 구간별 시간을 기록 |
@@ -42,12 +45,13 @@
 7. 백업 서버: 청소 스크립트와 매일 03:30 타이머 (최근 3개 보관, 그보다 앞선 WAL 삭제)
 8. 백업 서버: 점검 스크립트 `pg-monitor`와 30초 타이머, 알림 설정, 점검 결과 지표
 9. DB 서버: 복제 슬롯이 붙잡는 WAL 상한 2GB
-10. DB 서버: 앱 전용 DB와 계정, VM 네트워크에서의 접속 허용
+10. DB 서버: 앱 전용 DB와 계정, 앱 서버에서의 접속만 허용
 11. DB 서버: 감시 전용 읽기 계정 `pgmon`, 감시 서버에서의 접속만 허용
 12. 앱 서버: Java 21, 실행 전용 사용자, 실행 파일, DB 접속 정보, systemd 서비스
 13. 감시 서버: Prometheus, Alertmanager, postgres_exporter(Ubuntu 저장소), Grafana(Grafana 저장소), 알림 규칙, 대시보드
 14. DB 서버: 대기 서버의 복제 접속 허용 / 앱 서버: `psql`과 훈련용 부하 도구 `drill-load`, `drill-flow`
 15. 대기 서버: PostgreSQL 17, db1을 따라 쓰는 설정(슬롯 `db2_standby`), 승격 스크립트 `pg-takeover`(승격 뒤 DB 주소 .12를 넘겨받음)와 내려놓기 스크립트 `pg-release`
+16. 모든 서버: 접근통제 (`access.yml`. SSH 설정, 10분 입력 없으면 끊기, 방화벽)
 
 ## 사용법
 
@@ -67,6 +71,8 @@ sudo 비밀번호를 매번 묻지 않게 하려면 `group_vars/all/secret.yml`�
 알림을 받으려면 같은 파일에 `alert_webhook_url: "..."`(Discord나 Slack의 웹훅 주소) 한 줄을 추가하고 `ansible-playbook site.yml --limit backup`을 실행합니다. 주소가 없으면 점검 결과는 백업 서버의 기록(`/var/lib/pg-monitor/events.log`)에만 남습니다.
 
 감시 서버의 화면은 `http://192.168.64.15:3000`(Grafana, 아이디 `admin`, 비밀번호는 `secrets/grafana_admin_password`)과 `http://192.168.64.15:9090`(Prometheus)입니다. Alertmanager도 같은 `alert_webhook_url`로 알립니다.
+
+서버끼리 새 연결이 필요하면 `group_vars/all/firewall.yml`의 표에 한 줄을 더하고 `ansible-playbook access.yml`을 실행합니다. 표에 없는 들어오는 연결은 모두 막힙니다. Mac에서 어느 서버에도 SSH로 들어갈 수 없게 되면 UTM의 VM 창에서 로그인해 `sudo ufw disable`로 풀 수 있습니다.
 
 데이터 복구만 따로 실행:
 

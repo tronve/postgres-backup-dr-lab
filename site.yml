@@ -641,10 +641,12 @@
       register: app_db
       changed_when: "'created' in app_db.stdout"
 
-    - name: 실습 네트워크에서 앱 계정 접속 허용
+    # 처음에는 VM 네트워크 전체(192.168.64.0/24)를 허용했다. regexp가 그 줄을 찾아 앱 서버 한 대로 바꾼다.
+    - name: 앱 계정은 앱 서버에서만 접속 허용
       ansible.builtin.lineinfile:
         path: /etc/postgresql/{{ pg_version }}/main/pg_hba.conf
-        line: "host {{ app_db_name }} {{ app_db_user }} {{ lab_subnet }} scram-sha-256"
+        regexp: "^host {{ app_db_name }} {{ app_db_user }} "
+        line: "host {{ app_db_name }} {{ app_db_user }} {{ app_host }}/32 scram-sha-256"
       notify: 앱 접속 규칙 다시 읽기
 
   handlers:
@@ -845,7 +847,7 @@
         mode: "0600"
         content: |
           DATA_SOURCE_NAME='postgresql://{{ monitor_db_user }}:{{ monitor_db_password }}@{{ db_host }}:5432/postgres?sslmode=disable&connect_timeout=3'
-          ARGS=""
+          ARGS="--web.listen-address=127.0.0.1:9187"
       no_log: true
       notify: postgres_exporter 재시작
 
@@ -890,11 +892,12 @@
       notify: Alertmanager 재시작
 
     # 알림을 실제로 보낸 시각("Notify success")은 debug 기록에만 남는다. recover.sh가 이 기록으로 알림까지 걸린 시간을 잰다.
-    - name: Alertmanager 기록을 자세히 (보낸 시각을 남기기 위해)
+    # Alertmanager 여러 대가 서로 이야기하는 포트(9094)는 한 대뿐이라 쓰지 않으므로 닫는다 (주소를 비우면 꺼짐).
+    - name: Alertmanager 기록을 자세히 (보낸 시각을 남기기 위해), 쓰지 않는 포트 닫기
       ansible.builtin.lineinfile:
         path: /etc/default/prometheus-alertmanager
         regexp: "^ARGS="
-        line: 'ARGS="--log.level=debug"'
+        line: 'ARGS="--log.level=debug --cluster.listen-address="'
       notify: Alertmanager 재시작
 
     - name: Grafana 관리자 비밀번호 (처음 켤 때만 적용됨)
@@ -902,6 +905,9 @@
         path: /etc/default/grafana-server
         regexp: "^GF_SECURITY_ADMIN_PASSWORD="
         line: "GF_SECURITY_ADMIN_PASSWORD={{ grafana_admin_password }}"
+        owner: root
+        group: grafana
+        mode: "0640"  # 설치 기본값은 누구나 읽을 수 있는 0644
       no_log: true
       notify: Grafana 재시작
 
@@ -1062,10 +1068,11 @@
     - name: 승격 뒤에 받을 접속 허용 (앱 계정, 감시 계정. DB 서버와 같은 규칙)
       ansible.builtin.lineinfile:
         path: "{{ pg_conf }}/pg_hba.conf"
-        line: "{{ item }}"
+        regexp: "^{{ item.who }} "
+        line: "{{ item.who }} {{ item.from }}/32 scram-sha-256"
       loop:
-        - "host {{ app_db_name }} {{ app_db_user }} {{ lab_subnet }} scram-sha-256"
-        - "host postgres {{ monitor_db_user }} {{ monitor_host }}/32 scram-sha-256"
+        - { who: "host {{ app_db_name }} {{ app_db_user }}", from: "{{ app_host }}" }
+        - { who: "host postgres {{ monitor_db_user }}", from: "{{ monitor_host }}" }
       notify: 접속 규칙 다시 읽기
 
     - name: 승격 스크립트 (대기 서버를 DB 서버로 올리고 DB 주소를 넘겨받음)
@@ -1117,3 +1124,7 @@
       ansible.builtin.service:
         name: "postgresql@{{ pg_version }}-main"
         state: reloaded
+
+# 접근통제는 서비스가 모두 준비된 뒤 마지막에 건다
+- name: 접근통제
+  ansible.builtin.import_playbook: access.yml

@@ -1,0 +1,38 @@
+# 서버끼리 어떤 연결을 허용하는지 적은 표. access.yml이 이 표를 읽어 서버마다 방화벽(ufw)을 만든다.
+# 여기에 없는 "들어오는 연결"은 모두 막힌다. 나가는 연결은 막지 않는다.
+# 연결을 새로 열 때는 서버에서 ufw를 직접 고치지 말고 이 표에 한 줄을 더한 뒤 ansible-playbook access.yml 을 실행한다.
+
+# 관리하는 Mac. UTM의 공유 네트워크에서 VM이 보는 Mac의 주소다.
+# access.yml은 실제로 접속해 온 주소가 이 값과 다르면 아무것도 바꾸지 않고 멈춘다 (스스로를 막지 않기 위함).
+admin_host: 192.168.64.1
+app_host: "{{ hostvars[groups['app'][0]].ansible_host }}"
+
+firewall_rules:
+  all:
+    - { port: 22, from: "{{ admin_host }}", why: "Mac에서 관리 (SSH)" }
+    - { port: 9100, from: "{{ monitor_host }}", why: "감시 서버가 지표 수집" }
+  db:
+    - { port: 5432, from: "{{ app_host }}", why: "앱의 DB 접속" }
+    - { port: 5432, from: "{{ backup_host }}", why: "백업과 WAL 수신" }
+    - { port: 5432, from: "{{ monitor_host }}", why: "DB 지표 수집" }
+    - { port: 5432, from: "{{ standby_host }}", why: "대기 서버의 복제" }
+  standby:  # 승격하면 DB 주소를 넘겨받으므로 DB 서버가 받던 연결을 미리 열어 둔다
+    - { port: 5432, from: "{{ app_host }}", why: "승격 뒤 앱의 DB 접속" }
+    - { port: 5432, from: "{{ backup_host }}", why: "승격 뒤 백업과 WAL 수신" }
+    - { port: 5432, from: "{{ monitor_host }}", why: "승격 뒤 DB 지표 수집" }
+  backup:
+    - { port: 22, from: "{{ db_host }}", why: "DB 서버가 WAL 전송, 복구 때 백업 가져가기 (rsync)" }
+  app:
+    - { port: 8080, from: "{{ admin_host }}", why: "Mac에서 앱 화면" }
+  monitor:
+    - { port: 3000, from: "{{ admin_host }}", why: "Mac에서 Grafana" }
+    - { port: 9090, from: "{{ admin_host }}", why: "Mac에서 Prometheus" }
+    - { port: 9093, from: "{{ admin_host }}", why: "Mac에서 Alertmanager" }
+    - { port: 9090, from: "{{ backup_host }}", why: "pg-monitor가 감시 서버 확인" }
+    - { port: 9093, from: "{{ backup_host }}", why: "pg-monitor가 감시 서버 확인" }
+
+# SSH로 들어올 수 있는 계정. 관리 계정 말고는 backup1의 pgbackup만, 그것도 DB 서버에서 올 때만 받는다.
+ssh_allow_users:
+  all: ["{{ ansible_user }}"]
+  backup: ["pgbackup@{{ db_host }}"]
+session_timeout_sec: 600   # 아무 입력이 없는 터미널을 끊는 시간
