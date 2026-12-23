@@ -1,5 +1,6 @@
 # 새로 설치한 Ubuntu VM을 db1 템플릿으로 만든다.
 # 템플릿에는 OS와 패키지만 넣는다. 구성과 비밀번호는 site.yml이, 데이터는 restore.yml이 복구 때마다 넣는다.
+# 이미 만든 견본에 패키지나 업데이트를 더할 때는 update-template.sh를 쓴다.
 # 사용법: ansible-playbook template.yml -K -i "<설치 직후의 임시 IP>," -u tronve --private-key ~/.ssh/id_ed25519_lab
 - name: db1 템플릿 만들기
   hosts: all
@@ -15,6 +16,18 @@
         regexp: "^makestep"
         line: makestep 1 -1
 
+    # 저장소가 동기화 중이면 목록 일부를 못 받는다. 잠시 뒤 다시 받고, 그래도 안 되면 받은 만큼으로 이어 간다.
+    - name: 패키지 목록 새로 받기
+      ansible.builtin.command: apt-get -o DPkg::Lock::Timeout=600 update
+      environment:
+        LC_ALL: C
+      register: apt_update
+      until: apt_update.rc == 0 and 'Failed to fetch' not in apt_update.stderr
+      retries: 6
+      delay: 20
+      changed_when: false
+      ignore_errors: true
+
     - name: PGDG 저장소 설정 도구, rsync, 백업 암호화 도구(age) 설치
       ansible.builtin.apt:
         name:
@@ -22,7 +35,6 @@
           - rsync
           - age
         state: present
-        update_cache: true
 
     - name: PGDG 저장소 등록
       ansible.builtin.command: /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
@@ -33,7 +45,6 @@
       ansible.builtin.apt:
         name: "postgresql-{{ pg_version }}"
         state: present
-        update_cache: true
 
     - name: rsyslog와 비밀번호 기준 모듈 설치 (logging.yml과 accounts.yml이 씀. 복구 때 내려받지 않도록 미리 넣어 둠)
       ansible.builtin.apt:
@@ -84,6 +95,14 @@
       loop_control:
         label: "{{ item.path }}"
 
-    - name: 1분 뒤 끄기 (다음에 켜면 고정 IP로 올라옴)
-      ansible.builtin.command: shutdown -h +1
+    # 견본이 오래되면 복구한 서버가 옛 패키지로 올라와 취약점이 되살아난다. 커널까지 올려 두고, 다음에 켤 때 적용된다.
+    - name: 밀린 업데이트 적용
+      ansible.builtin.apt:
+        upgrade: "yes"
+        force_apt_get: true
+        lock_timeout: 600
+
+    # shutdown -h +1 은 예약하는 순간부터 새 로그인을 막아, Ansible이 뒷정리하러 다시 접속하다가 실패로 끝난다 (실제로 겪음).
+    - name: 15초 뒤 끄기 (다음에 켜면 고정 IP로 올라옴)
+      ansible.builtin.command: systemd-run --on-active=15 systemctl poweroff
       changed_when: true

@@ -31,6 +31,7 @@
 | `audit.yml`, `compliance/` | ISMS-P 인증 기준 25개 항목을 직접 정한 확인 기준으로 자체 점검하고 보고서를 남김 ([설명](../compliance/README.md)) |
 | `restore.yml`, `files/pg-restore-wal` | 백업 서버의 암호화한 베이스 백업과 WAL로 DB 서버 복구. 키가 없거나 맞지 않으면 데이터를 지우기 전에 멈춤 |
 | `template.yml` | DB 서버 견본 VM 만들기 (PostgreSQL 패키지, 시계 설정, 고정 IP만. 구성과 데이터는 넣지 않음) |
+| `update-template.sh` | 견본 VM에 필요한 패키지와 밀린 업데이트를 넣기. db1을 끄고 견본을 고친 뒤 db1을 다시 켬 |
 | `recover.sh` | DB 서버가 사라졌을 때의 복구 전체를 순서대로 실행하고 구간별 시간을 기록 |
 | `resume.yml` | 복구 뒤 WAL 수신을 되살리고, 실제로 흐르는 것을 확인한 다음 앱 재시작 |
 | `rebackup.yml` | 복구한 서버에서 새 베이스 백업 받기 |
@@ -145,7 +146,11 @@ DB 서버가 통째로 사라졌을 때:
 ansible-playbook template.yml -K -i "<설치 직후의 임시 IP>," -u <사용자> --private-key <SSH 키>
 ```
 
-`template.yml`에 패키지가 늘어나면 견본에도 다시 실행합니다. 하지 않아도 복구는 되지만, 빠진 패키지를 그때 내려받느라 느려지고 외부 저장소 상태에 걸립니다. 견본은 db1과 주소가 같으므로 db1을 끈 동안에만 켤 수 있습니다.
+`template.yml`에 패키지가 늘었거나 `patch.yml`로 서버를 업데이트했으면 견본도 맞춥니다. 하지 않아도 복구는 되지만, 빠진 패키지를 그때 내려받느라 느려지고 복구한 서버가 옛 패키지로 올라옵니다. 견본은 db1과 주소가 같아서 그동안 db1을 끄므로 서비스가 몇 분 끊깁니다:
+
+```bash
+./update-template.sh
+```
 
 훈련 (db1 VM을 실제로 지웁니다):
 
