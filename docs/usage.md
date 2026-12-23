@@ -22,6 +22,8 @@
 | `files/authlog-watch` | mon1에서 모은 기록의 실패한 시도를 세어 지표로 내보냄. Prometheus가 이 횟수로 알림 |
 | `accounts.yml` | 새로 정하는 OS 비밀번호의 기준 (10자 이상, 2종류 이상). `site.yml`이 부름 |
 | `revoke-account.yml` | 계정 회수. 한 계정을 모든 서버와 DB에서 막고 `compliance/revocations/`에 기록을 남김 |
+| `patch.yml`, `tasks/cluster-health.yml` | 패치. 서버 한 대씩 전체가 정상인지 확인하고 업데이트하고 필요하면 재부팅. 기록은 `compliance/patches/` |
+| `docs/key-management.md`, `docs/recovery-objectives.md` | 비밀의 위치와 바꾸는 방법, 복구 목표 시간과 허용 손실 |
 | `audit.yml`, `compliance/` | ISMS-P 인증 기준 25개 항목을 직접 정한 확인 기준으로 자체 점검하고 보고서를 남김 ([설명](../compliance/README.md)) |
 | `restore.yml` | 백업 서버의 베이스 백업과 WAL로 DB 서버 복구 |
 | `template.yml` | DB 서버 견본 VM 만들기 (PostgreSQL 패키지, 시계 설정, 고정 IP만. 구성과 데이터는 넣지 않음) |
@@ -94,6 +96,12 @@ ansible-playbook revoke-account.yml -e account=<계정 이름>
 ```
 
 DB 계정은 데이터와 함께 백업됩니다. 회수하기 전의 백업으로 복구하면 막았던 DB 계정이 되살아나므로, 복구한 뒤에는 `audit.yml`로 승인 목록과 비교하고 필요하면 회수를 다시 실행합니다.
+
+밀린 업데이트는 서버 한 대씩 적용합니다. 감시, 백업, 앱, 대기, DB 순서이고, 전체가 정상이 아니면 다음 서버로 넘어가지 않습니다. 앱 서버와 DB 서버를 재부팅하는 동안은 서비스가 잠깐 끊깁니다:
+
+```bash
+ansible-playbook patch.yml
+```
 
 데이터 복구만 따로 실행:
 

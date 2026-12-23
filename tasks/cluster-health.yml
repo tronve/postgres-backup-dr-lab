@@ -1,0 +1,42 @@
+# 서비스 전체가 정상인지 확인한다. patch.yml이 서버 한 대를 건드리기 전과 뒤에 부른다.
+# health_retries: 3초 간격으로 몇 번까지 기다릴지 (켜진 직후에는 다시 붙는 데 시간이 걸린다)
+- name: DB 서버가 쓰기를 받고, 대기 서버와 백업 서버가 따라오고, 앱이 붙어 있는지
+  ansible.builtin.shell: |
+    cd /tmp
+    out=$(runuser -u postgres -- psql -XAt -F' ' -v ON_ERROR_STOP=1 -c "
+      SELECT CASE WHEN pg_is_in_recovery() THEN 'DB서버가_대기_상태' END,
+             CASE WHEN (SELECT count(*) FROM pg_stat_replication WHERE application_name = '{{ standby_name }}' AND state = 'streaming') = 0 THEN '대기_서버_복제_끊김' END,
+             CASE WHEN (SELECT count(*) FROM pg_stat_replication WHERE application_name = 'pg_receivewal' AND state = 'streaming') = 0 THEN '백업_서버의_WAL_수신_끊김' END,
+             CASE WHEN (SELECT count(*) FROM pg_stat_activity WHERE usename = '{{ app_db_user }}') = 0 THEN '앱의_DB_연결_없음' END" 2>&1) || { echo "DB에 물어볼 수 없음: $out"; exit 1; }
+    bad=$(echo "$out" | xargs)
+    [ -z "$bad" ] || { echo "$bad"; exit 1; }
+  delegate_to: "{{ groups['db'][0] }}"
+  register: health_db
+  until: health_db.rc == 0
+  retries: "{{ health_retries }}"
+  delay: 3
+  changed_when: false
+
+- name: 앱이 요청을 받는지
+  ansible.builtin.wait_for:
+    port: 8080
+    timeout: "{{ health_retries | int * 3 }}"
+  delegate_to: "{{ groups['app'][0] }}"
+
+- name: 감시 서버의 Prometheus와 Alertmanager가 정상인지
+  ansible.builtin.shell: "curl -sf --max-time 5 http://localhost:9090/-/healthy && curl -sf --max-time 5 http://localhost:9093/-/healthy"
+  delegate_to: "{{ groups['monitor'][0] }}"
+  register: health_mon
+  until: health_mon.rc == 0
+  retries: "{{ health_retries }}"
+  delay: 3
+  changed_when: false
+
+- name: 백업 서버의 예약 백업과 점검이 켜져 있는지
+  ansible.builtin.command: systemctl is-active pg-base-backup.timer pg-monitor.timer pg-receivewal.service
+  delegate_to: "{{ groups['backup'][0] }}"
+  register: health_backup
+  until: health_backup.rc == 0
+  retries: "{{ health_retries }}"
+  delay: 3
+  changed_when: false

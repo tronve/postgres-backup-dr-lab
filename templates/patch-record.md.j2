@@ -1,0 +1,20 @@
+# 패치: {{ inventory_hostname }}
+
+- 시작: {{ patch_started }}, 끝: {{ '%Y%m%d-%H%M%S' | strftime }}
+- 결과: {{ patch_result }}
+- 재부팅: {{ ('함 (' ~ rebooted.elapsed ~ '초 뒤 다시 접속됨)') if rebooted.elapsed is defined else '필요 없어서 안 함' }}
+- 커널: {{ before.stdout_lines | select('match', 'kernel ') | first | replace('kernel ', '') }} → {{ (after.stdout_lines | default(['kernel 확인 못 함'])) | select('match', 'kernel ') | first | default('kernel 확인 못 함') | replace('kernel ', '') }}
+- 패키지 목록 갱신: {{ '모두 받음' if (apt_update.rc | default(1)) == 0 and 'Failed to fetch' not in (apt_update.stderr | default('')) else '일부 저장소는 받지 못함' }}
+
+{% set old = dict(before.stdout_lines | reject('match', 'kernel ') | map('split', ' ')) %}
+{% set changed = (after.stdout_lines | default([])) | difference(before.stdout_lines) | reject('match', 'kernel ') | list %}
+{% if changed %}
+| 바뀐 패키지 | 전 | 뒤 |
+| --- | --- | --- |
+{% for line in changed %}
+{% set p, v = line.split(' ') %}
+| {{ p }} | {{ old[p] | default('(새로 설치)') }} | {{ v }} |
+{% endfor %}
+{% else %}
+바뀐 패키지는 없습니다.
+{% endif %}
