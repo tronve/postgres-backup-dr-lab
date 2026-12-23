@@ -1,7 +1,7 @@
 # 배포할 버전. 이 값을 바꿔 커밋하면 ArgoCD가 클러스터를 그 버전으로 맞춘다. 되돌릴 때는 그 커밋을 되돌린다.
 image:
   repository: localhost/drimflow-demo   # k8s1에서 만들어 그 자리에 둔 이미지. 밖에서 받아 오지 않는다
-  tag: 1.4.1-SNAPSHOT
+  tag: 1.4.0
 
 # DrimFlow는 같은 DB에 한 대만 실행할 수 있다 (둘째부터는 503을 주며 기다림). 그래서 1이다.
 replicas: 1
