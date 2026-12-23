@@ -1,0 +1,94 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: drimflow-demo
+  labels: &labels
+    app.kubernetes.io/name: drimflow-demo
+spec:
+  replicas: {{ .Values.replicas }}
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 180
+  strategy: {{- toYaml .Values.strategy | nindent 4 }}
+  selector:
+    matchLabels: *labels
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: drimflow-demo
+        app.kubernetes.io/version: {{ .Values.image.tag | quote }}
+    spec:
+      # 끌 때 preStop(최대 약 30초)과 DrimFlow가 돌던 블록을 기다리는 시간(최대 35초)을 더한 것보다 길어야 강제로 끊기지 않는다
+      terminationGracePeriodSeconds: 75
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: app
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: Never   # 비공개 이미지라 이 서버에 있는 것만 쓴다. 없으면 바로 실패해 알 수 있다
+          ports:
+            - {name: http, containerPort: 8080}
+          env:
+            - name: SPRING_DATASOURCE_URL
+              value: "jdbc:postgresql://{{ .Values.db.host }}:{{ .Values.db.port }}/{{ .Values.db.name }}{{ if .Values.db.tls }}?sslmode=verify-full&sslrootcert=/etc/lab-db-ca/ca.crt{{ end }}"
+            - {name: DB_USERNAME, value: {{ .Values.db.user | quote }}}
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.db.passwordSecret }}, key: password}
+          # 켜지는 동안은 아래 두 검사를 미룬다 (최대 3분)
+          startupProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 1
+            failureThreshold: 180
+          # 요청을 보내도 되는지. DB가 끊기거나 다른 앱이 실행을 맡고 있으면 503이라 빠진다
+          readinessProbe:
+            {{- if eq .Values.readiness "engine" }}
+            exec:
+              command: [sh, -c, "[ ! -e /tmp/draining ] && curl -fsS -m 1 -o /dev/null http://localhost:8080/wf/api/system"]
+            {{- else }}
+            tcpSocket: {port: http}
+            {{- end }}
+            periodSeconds: 1
+            failureThreshold: 2
+          # 앱이 살아 있는지. DB가 끊긴 것은 앱을 다시 켜도 낫지 않으므로 여기서는 보지 않는다
+          livenessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 10
+            failureThreshold: 3
+          {{- if .Values.drain }}
+          # 끄기 전에 새 주문을 막고, 돌던 주문이 0건이 되기를 기다린다. 새 버전에서 시작한 주문이 도는 채로 꺼지면
+          # 이전 버전은 그 주문을 이어 가지 않아(DrimFlow 규칙) 되돌린 뒤 RUNNING으로 멈춰 있다.
+          # preStop에 sleep만 넣어서는 막히지 않는다. 남은 앱이 이것뿐이면 Kubernetes가 꺼지는 앱에도 요청을 계속 보낸다.
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - sh
+                  - -c
+                  - |
+                    touch /tmp/draining   # 위의 readiness가 실패해 요청이 끊긴다
+                    sleep 4
+                    for _ in $(seq 25); do
+                      curl -fsS -m 2 http://localhost:8080/wf/api/system | grep -q '"running":0' && exit 0
+                      sleep 1
+                    done
+          {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            {{- if .Values.db.tls }}
+            - {name: db-ca, mountPath: /etc/lab-db-ca, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- if .Values.db.tls }}
+        - name: db-ca
+          configMap: {name: {{ .Values.db.caConfigMap }}}
+        {{- end }}

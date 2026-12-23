@@ -1,0 +1,8 @@
+- name: 앱 이미지
+  ansible.builtin.import_tasks: image.yml
+
+- name: 앱이 쓸 비밀번호와 인증서 (Git에 올리지 않는 것)
+  ansible.builtin.import_tasks: secrets.yml
+
+- name: ArgoCD
+  ansible.builtin.import_tasks: argocd.yml

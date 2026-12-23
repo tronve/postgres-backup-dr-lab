@@ -17,7 +17,7 @@
 | `roles/monitoring/templates/` | 감시 서버의 Prometheus 수집 설정, 알림 규칙, Alertmanager 설정 |
 | `secrets/` | 감시용 DB 계정과 Grafana 관리자 비밀번호. 처음 실행할 때 무작위로 만들어지며 Git에 올리지 않음 |
 | `site.yml` | 모든 서버의 전체 구성. 어느 서버에 어떤 역할을 어떤 순서로 적용하는지만 적혀 있음 |
-| `roles/` | 구성을 나눈 역할 17개. 역할마다 하는 일(`tasks/`), 서버에 놓을 파일(`files/`, `templates/`), 바뀌었을 때의 재시작(`handlers/`)이 함께 있음 |
+| `roles/` | 구성을 나눈 역할 19개. 역할마다 하는 일(`tasks/`), 서버에 놓을 파일(`files/`, `templates/`), 바뀌었을 때의 재시작(`handlers/`)이 함께 있음 |
 | `.github/workflows/ci.yml`, `ci/` | 올릴 때마다 도는 자동 검사와 거기에 쓰는 파일 ([아래](#자동-검사)) |
 | `requirements.yml` | `ansible-core`에 들어 있지 않은 모듈 목록 |
 | `access.yml` | 접근통제. SSH는 키와 정한 계정만, 방화벽은 표에 있는 연결만. 한 대씩 적용하며 새 로그인이 안 되면 90초 안에 스스로 풀림. `site.yml`의 마지막에 불림 |
@@ -51,6 +51,10 @@
 | `roles/drimflow_app/files/drill-flow` | 앱 서버에 깔리는 주문 부하 도구. 주문을 계속 넣고 결과(접수가 끊긴 시간, 실행 상태, 잃은 주문, 재고와 끝난 실행 수 비교, 끝나지 않은 실행의 단계별 기록)를 정리 |
 | `drill-flow-run.sh` | 워크플로 실행 중의 사고 훈련. `failover` 또는 `restore`, 부하를 멈춘 뒤 남은 RUNNING을 지켜보고 남으면 앱 재시작 |
 | `failback.sh` | 승격 훈련 뒤 원래 구성으로 되돌리기 (db2에 승격 뒤 들어온 쓰기는 버리고, 그동안의 백업과 WAL은 백업 서버의 `discarded/`로 옮긴 뒤 새 베이스 백업) |
+| `k8s.yml`, `k8s/inventory.ini` | 앱을 Kubernetes에 올릴 서버 k8s1 구성. k3s, 앱 이미지, DB 비밀번호, ArgoCD. 필요할 때만 켜는 서버라 목록을 따로 둠 ([아래](#kubernetes에-올리기)) |
+| `k8s/chart/` | 앱의 Helm 차트. 배포할 버전은 `values.yaml`의 `image.tag` |
+| `k8s/argocd/application.yaml` | ArgoCD가 이 저장소 `main`의 `k8s/chart`를 k8s1에 그대로 맞추게 하는 설정 |
+| `k8s-rollout-drill.sh` | 주문을 넣으면서 커밋으로 버전을 올리거나 되돌리는 훈련 |
 | `drills/` | 훈련 기록. 한 번 실행할 때마다 구간별 시간과 확인 결과가 파일 하나로 남음 |
 
 `site.yml`이 만드는 것 (적용하는 순서):
@@ -75,6 +79,8 @@
 | 모든 서버 | `logging.yml` | 접속기록. rsyslog로 mon1의 `/var/log/remote/<서버>/`에 모음 |
 | 모든 서버 | `access.yml` | 접근통제. SSH 설정, 10분 입력 없으면 끊기, 방화벽 |
 
+`k8s.yml`이 쓰는 역할: `k3s_server`(k3s 설치), `k8s_app`(앱 이미지, 비밀번호와 인증서, ArgoCD).
+
 여러 역할이 같이 쓰는 역할: `pgdg`(PostgreSQL 공식 저장소의 패키지), `db_tls`(DB 서버 인증서), `db_ca`(접속하는 쪽이 확인할 CA 인증서), `postgres_handlers`(PostgreSQL 재시작과 다시 읽기).
 
 ## 자동 검사
@@ -86,6 +92,7 @@ GitHub에 올릴 때마다 `.github/workflows/ci.yml`이 돕니다. 서버에는
 | Ansible 문법과 규칙 | 모든 플레이북의 문법, `ansible-lint`의 가장 엄격한 묶음(production). 끈 규칙은 하나이고, 한 곳만 예외인 것은 그 줄에 이유를 적음 |
 | 스크립트와 서버에 놓일 파일 | 서버에 놓일 파일을 가짜 비밀 값으로 실제처럼 만든 뒤 ShellCheck, Python 오류 검사, `promtool`과 `amtool`로 설정 검사 |
 | 알림 규칙 시험 | 가짜 지표를 넣어 정한 시간에 알림이 울리는지, 그 전이나 잠깐 끊긴 때는 울리지 않는지 (`ci/alert-rules.test.yml`) |
+| Kubernetes 배포 설정 | Helm 차트의 문법, 만들어지는 설정이 Kubernetes의 정의와 맞는지(kubeconform), 앱이 둘 이상 뜨는 설정이 아닌지 |
 | Terraform | 형식과 문법. AWS에는 접속하지 않음 |
 | 비밀 값 | 지난 커밋 전부에서 비밀번호와 키 모양을 찾음 (Gitleaks) |
 
@@ -96,7 +103,7 @@ Mac에서 똑같이 돌리기:
 ```bash
 pip install -r ci/requirements.txt
 ansible-lint
-ansible-playbook ci/render.yml -e @ci/fake-vars.yml     # ci/rendered/<서버>/ 에 만들어짐
+ansible-playbook -i inventory.ini -i k8s/inventory.ini ci/render.yml -e @ci/fake-vars.yml   # ci/rendered/<서버>/ 에 만들어짐
 promtool test rules ci/alert-rules.test.yml             # promtool은 brew install prometheus
 ```
 
@@ -229,5 +236,33 @@ cat "$(ls -t drills/*-flow-failover.log | head -n 1)"
 `WORKERS=8 caffeinate -i ./drill-flow-run.sh failover`처럼 줄 수를 늘리면 사고 순간 진행 중인 주문이 많아져, 드물게 나는 어긋남을 적은 횟수로 찾을 수 있습니다(실험 9).
 
 결과는 `drills/<시각>-flow-<방식>.log`에 남습니다. 앱 서버에서 `drill-flow report <사고 직전 주문 번호>`로 다시 낼 수 있지만, `failback.sh` 뒤에는 승격 뒤의 기록이 사라집니다.
+
+## Kubernetes에 올리기
+
+준비: VM `k8s1`(192.168.64.17, 메모리 4GB, 디스크 25GB)에 Ubuntu Server를 설치하고 SSH 공개 키를 등록합니다. 올릴 버전마다 앱 실행 파일을 `files/drimflow-demo-<버전>.jar`로 둡니다. 이 파일로 만든 이미지는 k8s1에만 두고 밖의 저장소에 올리지 않습니다.
+
+```bash
+ansible-playbook site.yml --limit app,db,standby                       # DB가 k8s1의 접속을 받게, 훈련 도구도 최신으로
+ansible-playbook -i inventory.ini -i k8s/inventory.ini k8s.yml         # k3s, 이미지, 비밀번호, ArgoCD
+ansible app -b -m systemd -a "name=drimflow state=stopped"             # app1의 앱 끄기 (같은 DB에 한 대만 실행할 수 있음)
+ansible -i inventory.ini -i k8s/inventory.ini k8s -b -m command -a "k3s kubectl -n drimflow get pods"
+```
+
+앱은 `http://192.168.64.17:30080`에 뜨고 Mac과 app1에서만 닿습니다(`values.yaml`의 `allowFrom`). ArgoCD 화면은 밖으로 열지 않았으므로 SSH로 이어서 봅니다:
+
+```bash
+ssh -t -L 8443:localhost:8443 tronve@192.168.64.17 sudo k3s kubectl -n argocd port-forward svc/argocd-server 8443:443
+```
+
+버전을 올리고 되돌리는 훈련 (실험 10):
+
+```bash
+./k8s-rollout-drill.sh 1.4.1-SNAPSHOT    # image.tag를 바꾼 커밋을 올리고 지켜봄
+./k8s-rollout-drill.sh revert            # 그 커밋을 되돌린 커밋을 올리고 지켜봄
+```
+
+끝나면 k8s1을 끄고 app1의 앱을 다시 켭니다: `ansible app -b -m systemd -a "name=drimflow state=started"`
+
+## 예전 순서
 
 손으로 하던 예전 순서는 태그 `drill-1-manual`의 README에 있습니다.

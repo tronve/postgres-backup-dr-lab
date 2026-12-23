@@ -1,0 +1,15 @@
+# DrimFlow 데모 앱을 올릴 Kubernetes 서버(k8s1) 구성. k3s, 앱 이미지, DB 접속 비밀번호, ArgoCD까지 놓는다.
+# 앱은 여기서 배포하지 않는다. ArgoCD가 GitHub의 k8s/chart를 보고 배포한다. 버전은 k8s/chart/values.yaml의 image.tag다.
+# 사용법: ansible-playbook -i inventory.ini -i k8s/inventory.ini k8s.yml
+- name: Kubernetes 서버 - 접근통제
+  ansible.builtin.import_playbook: access.yml
+  vars:
+    access_hosts: k8s
+
+- name: Kubernetes 서버 - k3s와 앱
+  hosts: k8s
+  become: true
+  roles:
+    - chrony
+    - k3s_server
+    - k8s_app

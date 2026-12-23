@@ -1,0 +1,60 @@
+- name: 앱 실행 파일이 있는지 확인
+  ansible.builtin.assert:
+    that: k8s_app_jars | length > 0
+    fail_msg: "files/drimflow-demo-<버전>.jar 가 없습니다. 따로 빌드한 앱을 버전을 붙인 이름으로 files/에 두세요"
+    quiet: true
+
+- name: 패키지 목록 새로 받기 (외부 저장소가 잠깐 안 되면 가진 목록으로 진행)
+  ansible.builtin.command: apt-get update  # noqa: command-instead-of-module (모듈은 저장소 하나만 실패해도 멈춤)
+  args:
+    creates: /usr/bin/podman
+  register: k8s_app_apt
+  changed_when: false
+  failed_when: false
+
+- name: 이미지를 만드는 도구
+  ansible.builtin.apt:
+    name: podman
+    state: present
+    lock_timeout: 600
+
+- name: 이미지를 만들 폴더
+  ansible.builtin.file:
+    path: "/opt/drimflow-image/{{ item | basename | regex_search('drimflow-demo-(.+)\\.jar', '\\1') | first }}"
+    state: directory
+    mode: "0700"
+  loop: "{{ k8s_app_jars }}"
+
+- name: 앱 실행 파일
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/opt/drimflow-image/{{ item | basename | regex_search('drimflow-demo-(.+)\\.jar', '\\1') | first }}/app.jar"
+    mode: "0644"
+  loop: "{{ k8s_app_jars }}"
+
+- name: 이미지 설명서
+  ansible.builtin.copy:
+    src: Dockerfile
+    dest: "/opt/drimflow-image/{{ item | basename | regex_search('drimflow-demo-(.+)\\.jar', '\\1') | first }}/Dockerfile"
+    mode: "0644"
+  loop: "{{ k8s_app_jars }}"
+
+# 이미지에 jar와 설명서의 해시를 적어 두고, 그대로면 다시 만들지 않는다
+- name: 이미지를 만들어 k3s에 넣기
+  ansible.builtin.shell: |
+    set -euo pipefail
+    want=$(cat app.jar Dockerfile | sha256sum | cut -d' ' -f1)
+    if k3s ctr images ls -q | grep -Fx "$IMAGE" > /dev/null && [ "$(cat .imported 2>/dev/null)" = "$want" ]; then exit 0; fi
+    podman build --quiet --tag "$IMAGE" .
+    podman save "$IMAGE" | k3s ctr images import -
+    echo "$want" > .imported
+  args:
+    executable: /bin/bash
+    chdir: "/opt/drimflow-image/{{ k8s_app_tag }}"
+  environment:
+    IMAGE: "{{ k8s_app_image }}:{{ k8s_app_tag }}"
+  vars:
+    k8s_app_tag: "{{ item | basename | regex_search('drimflow-demo-(.+)\\.jar', '\\1') | first }}"
+  loop: "{{ k8s_app_jars }}"
+  register: k8s_app_build
+  changed_when: k8s_app_build.stdout != ''

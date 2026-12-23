@@ -44,10 +44,10 @@
 - name: 승격 뒤에 받을 접속 허용 (앱, 감시, 백업. DB 서버와 같은 규칙)
   ansible.builtin.lineinfile:
     path: "{{ postgres_standby_conf_dir }}/pg_hba.conf"
-    regexp: "^{{ item.who }} "
     line: "{{ item.who }} {{ item.from }}/32 scram-sha-256"
   loop:
     - { who: "hostssl {{ app_db_name }} {{ app_db_user }}", from: "{{ app_host }}" }
+    - { who: "hostssl {{ app_db_name }} {{ app_db_user }}", from: "{{ k8s_host }}" }
     - { who: "hostssl postgres {{ monitor_db_user }}", from: "{{ monitor_host }}" }
     # 이 줄이 없어서 2026-12-18 승격 뒤 되돌릴 때까지 베이스 백업이 세 번 모두 거부됐다 (보안 점검에서 발견).
     - { who: "hostssl replication {{ repl_user }}", from: "{{ backup_host }}" }

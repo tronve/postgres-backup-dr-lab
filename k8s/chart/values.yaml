@@ -1,0 +1,34 @@
+# 배포할 버전. 이 값을 바꿔 커밋하면 ArgoCD가 클러스터를 그 버전으로 맞춘다. 되돌릴 때는 그 커밋을 되돌린다.
+image:
+  repository: localhost/drimflow-demo   # k8s1에서 만들어 그 자리에 둔 이미지. 밖에서 받아 오지 않는다
+  tag: 1.4.0
+
+# DrimFlow는 같은 DB에 한 대만 실행할 수 있다 (둘째부터는 503을 주며 기다림). 그래서 1이다.
+replicas: 1
+# Recreate: 옛 앱을 끄고 새 앱을 켠다. RollingUpdate는 아래 readiness와 함께 쓰면 끝나지 않는다 (docs/experiments.md 실험 10).
+strategy:
+  type: Recreate
+# engine: DrimFlow가 주문을 받을 수 있을 때만 요청을 보냄 / server: 웹 서버가 떴으면 보냄 (비교 실험용)
+readiness: engine
+
+# 끄기 전에 새 주문을 막고 돌던 주문이 끝나기를 기다릴지. 끄면 되돌릴 때 멈춘 채 남는 주문이 생긴다 (docs/experiments.md 실험 10)
+drain: true
+
+nodePort: 30080
+# 앱에 닿을 수 있는 주소. 앱의 API에는 로그인이 없으므로 좁게 둔다
+allowFrom:
+  - 192.168.64.13   # app1. 훈련용 주문을 넣는 곳
+  - 192.168.64.1    # Mac
+
+db:
+  host: 192.168.64.12
+  port: 5432
+  name: drimflow
+  user: drimflow
+  passwordSecret: drimflow-db   # 키 이름은 password. k8s.yml이 만든다 (Git에는 없음)
+  tls: true
+  caConfigMap: lab-db-ca        # 키 이름은 ca.crt. k8s.yml이 만든다
+
+resources:
+  requests: {cpu: 250m, memory: 512Mi}
+  limits: {memory: 768Mi}

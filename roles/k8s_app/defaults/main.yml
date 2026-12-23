@@ -1,0 +1,8 @@
+k8s_app_namespace: drimflow
+# 이미지로 만들 앱 버전들. files/drimflow-demo-<버전>.jar 마다 하나씩, 태그는 <버전>이다.
+k8s_app_jars: "{{ query('ansible.builtin.fileglob', playbook_dir + '/files/drimflow-demo-*.jar') | sort }}"
+k8s_app_image: localhost/drimflow-demo
+# Git의 설정을 보고 클러스터를 그대로 맞추는 ArgoCD. 버전과 해시를 함께 바꾼다.
+k8s_app_argocd_version: v3.6.7
+k8s_app_argocd_sha256: d66136c93d0bb5af563e5dc784dfdf1276e13a2e2dbcd559454c84ebebcfbb04
+k8s_app_argocd_poll: 30s   # GitHub를 확인하는 간격. 기본은 120초에 최대 60초를 더한 값이라 시험하기에 길다

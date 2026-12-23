@@ -27,7 +27,7 @@ approved:
     - tronve           # 관리자
   db_login_roles:
     - postgres         # DB 관리자. 서버 안에서만 접속 (2.5.5-d)
-    - drimflow         # 앱. app1에서만 접속
+    - drimflow         # 앱. app1과 k8s1에서만 접속
     - replicator       # 복제와 백업. backup1과 db2에서만 접속
     - pgmon            # 감시. mon1에서만 접속, 읽기 전용
   open_ports:          # 서버가 바깥 연결을 기다려도 되는 포트. 누가 닿을 수 있는지는 group_vars/all/firewall.yml
@@ -295,7 +295,7 @@ audit_checks:
 
   - id: 2.6.4-a
     control: "2.6.4"
-    title: 앱 계정의 DB 접속은 앱 서버 한 대에서만 허용된다
+    title: 앱 계정의 DB 접속은 앱이 도는 서버에서만 허용된다 (한 대씩 지정)
     where: [db, standby]
     cmd: |
       n=$({{ psql }} "select count(*) from pg_hba_file_rules where type like 'host%' and '{{ app_db_user }}' = any(user_name)") || exit 2

@@ -53,7 +53,7 @@ jobs:
           ci/install-tools.sh "$RUNNER_TEMP/bin" promtool amtool
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: 서버에 놓일 파일을 가짜 비밀 값으로 만들기
-        run: ansible-playbook ci/render.yml -e @ci/fake-vars.yml
+        run: ansible-playbook -i inventory.ini -i k8s/inventory.ini ci/render.yml -e @ci/fake-vars.yml
       - name: 셸 스크립트 (저장소의 것과 서버에 놓일 것)
         run: grep -rlIE '^#!.*\b(ba)?sh$' --exclude-dir=.git --exclude='*.j2' . | xargs shellcheck
       - name: Python 스크립트
@@ -67,6 +67,24 @@ jobs:
         run: promtool test rules ci/alert-rules.test.yml
       - name: Grafana 대시보드 (JSON)
         run: python3 -m json.tool roles/monitoring/files/grafana-dashboard.json > /dev/null
+
+  kubernetes:
+    name: Kubernetes 배포 설정
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+      - name: 도구 설치 (helm은 러너에 들어 있음)
+        run: ci/install-tools.sh "$RUNNER_TEMP/bin" kubeconform
+      - name: Helm 차트 (문법)
+        run: helm lint --strict k8s/chart
+      - name: 만들어지는 설정이 Kubernetes의 정의와 맞는지
+        run: helm template drimflow-demo k8s/chart | "$RUNNER_TEMP/bin/kubeconform" -strict -summary -kubernetes-version 1.37.0
+      - name: 앱이 둘 이상 뜨는 설정이 아닌지 (DrimFlow는 같은 DB에 한 대만)
+        run: |
+          helm template drimflow-demo k8s/chart > /tmp/chart.yaml
+          grep -qx '  replicas: 1' /tmp/chart.yaml
+          grep -qx '    type: Recreate' /tmp/chart.yaml
 
   terraform:
     name: Terraform

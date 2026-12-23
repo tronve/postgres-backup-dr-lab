@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 자동 검사가 쓰는 프로그램을 받는다. 받은 파일의 지문이 아래 값과 다르면 멈춘다.
 # promtool과 amtool은 감시 서버(Ubuntu 26.04)에 깔리는 것과 같은 버전이다.
-# 사용법: ci/install-tools.sh <넣을 폴더> promtool|amtool|gitleaks ...
+# 사용법: ci/install-tools.sh <넣을 폴더> promtool|amtool|gitleaks|kubeconform ...
 set -euo pipefail
 DEST=$1; shift
 GH=https://github.com
@@ -24,6 +24,8 @@ for tool in "$@"; do
       5ac7ab5e4b8ee5ce4d8fb0988f9cb275efcc3f181b4b408179fafee121693311 alertmanager-0.28.1.linux-amd64/amtool ;;
     gitleaks) get "$GH/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz" \
       551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb gitleaks ;;
+    kubeconform) get "$GH/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz" \
+      9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883 kubeconform ;;
     *) echo "모르는 도구: $tool"; exit 1 ;;
   esac
 done

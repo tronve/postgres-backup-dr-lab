@@ -1,0 +1,61 @@
+- name: ArgoCD 설치 파일 (해시 확인)
+  ansible.builtin.get_url:
+    url: "https://raw.githubusercontent.com/argoproj/argo-cd/{{ k8s_app_argocd_version }}/manifests/install.yaml"
+    dest: /etc/rancher/argocd-install.yaml
+    mode: "0644"
+    checksum: "sha256:{{ k8s_app_argocd_sha256 }}"
+  register: k8s_app_argocd_file
+
+- name: ArgoCD가 이미 있는지 확인
+  ansible.builtin.command: k3s kubectl -n argocd get statefulset argocd-application-controller
+  register: k8s_app_argocd_now
+  check_mode: false
+  changed_when: false
+  failed_when: false
+
+# 정의(CRD) 하나가 커서 보통의 apply로는 들어가지 않는다. 서버 쪽에서 합치는 방식(--server-side)을 쓴다.
+- name: ArgoCD 설치
+  ansible.builtin.shell: |
+    set -euo pipefail
+    k3s kubectl create namespace argocd --dry-run=client -o yaml | k3s kubectl apply -f -
+    k3s kubectl apply -n argocd --server-side --force-conflicts -f /etc/rancher/argocd-install.yaml
+  args:
+    executable: /bin/bash
+  when: k8s_app_argocd_file is changed or k8s_app_argocd_now.rc != 0  # noqa: no-handler (설치가 아예 없을 때도 돌아야 함)
+  changed_when: true
+
+- name: GitHub를 확인하는 간격
+  ansible.builtin.command:
+    argv: [k3s, kubectl, -n, argocd, patch, configmap, argocd-cm, --type, merge, -p, "{{ k8s_app_argocd_cm | to_json }}"]
+  vars:
+    k8s_app_argocd_cm:
+      data:
+        timeout.reconciliation: "{{ k8s_app_argocd_poll }}"
+        timeout.reconciliation.jitter: "0"
+  register: k8s_app_argocd_cm_patch
+  changed_when: "'no change' not in k8s_app_argocd_cm_patch.stdout"
+
+- name: 바뀐 간격으로 다시 시작
+  ansible.builtin.command: k3s kubectl -n argocd rollout restart deployment/argocd-repo-server statefulset/argocd-application-controller
+  when: k8s_app_argocd_cm_patch is changed  # noqa: no-handler (바로 아래에서 준비를 기다려야 함)
+  changed_when: true
+
+# 로그인 연동(dex), 알림, 여러 앱 자동 생성(applicationset)은 쓰지 않아 끈다. 서버 메모리가 4GB다.
+- name: 쓰지 않는 ArgoCD 구성 요소 끄기
+  ansible.builtin.command: >-
+    k3s kubectl -n argocd scale --replicas=0
+    deployment/argocd-dex-server deployment/argocd-notifications-controller deployment/argocd-applicationset-controller
+  when: k8s_app_argocd_file is changed or k8s_app_argocd_now.rc != 0
+  changed_when: true
+
+- name: ArgoCD가 준비될 때까지 기다리기 (처음에는 이미지를 받느라 몇 분 걸림)
+  ansible.builtin.command: "k3s kubectl -n argocd rollout status {{ item }} --timeout=600s"
+  loop: [deployment/argocd-redis, deployment/argocd-repo-server, statefulset/argocd-application-controller, deployment/argocd-server]
+  changed_when: false
+
+- name: 어떤 저장소의 무엇을 어디에 배포할지 (k8s/argocd/application.yaml)
+  ansible.builtin.command:
+    cmd: k3s kubectl apply -f -
+    stdin: "{{ lookup('ansible.builtin.file', playbook_dir + '/k8s/argocd/application.yaml') }}"
+  register: k8s_app_argocd_app
+  changed_when: "'created' in k8s_app_argocd_app.stdout or 'configured' in k8s_app_argocd_app.stdout"

@@ -34,12 +34,11 @@
   register: postgres_accounts_app_db
   changed_when: "'created' in postgres_accounts_app_db.stdout"
 
-# 처음에는 VM 네트워크 전체(192.168.64.0/24)를 허용했다. regexp가 그 줄을 찾아 앱 서버 한 대로 바꾼다.
-- name: 앱 계정은 앱 서버에서만 접속 허용
+- name: 앱 계정은 앱이 도는 서버에서만 접속 허용 (한 대씩 지정)
   ansible.builtin.lineinfile:
     path: /etc/postgresql/{{ pg_version }}/main/pg_hba.conf
-    regexp: "^hostssl {{ app_db_name }} {{ app_db_user }} "
-    line: "hostssl {{ app_db_name }} {{ app_db_user }} {{ app_host }}/32 scram-sha-256"
+    line: "hostssl {{ app_db_name }} {{ app_db_user }} {{ item }}/32 scram-sha-256"
+  loop: ["{{ app_host }}", "{{ k8s_host }}"]
   notify: 접속 규칙 다시 읽기
 
 # 계정은 데이터와 함께 백업되므로, 복구한 DB에는 이미 있다. 접속 규칙(pg_hba.conf)은 데이터 밖이라 매번 넣는다.

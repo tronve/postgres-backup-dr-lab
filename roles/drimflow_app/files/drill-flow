@@ -8,6 +8,10 @@
   drill-flow report [N]          결과 정리. N(사고 직전 번호)을 주면 접수가 끊긴 시간도 계산
   drill-flow running             이번 실행의 주문 가운데 지금 RUNNING인 실행 수
   drill-flow watch [초]          RUNNING이 0이 될 때까지 5초마다 세어 보여 줌 (기본 180초)
+  drill-flow hold                승인을 기다리는 주문을 하나 넣어 둠
+  drill-flow approve             그 주문을 승인하고, 정확히 한 번 이어지는지 봄
+
+다른 서버의 앱에 넣을 때는 DRILL_FLOW_URL로 주소를 준다 (예: http://192.168.64.17:30080/wf).
 
 주문 하나 = POST /wf/run/order-demo (100만 원 미만이라 승인 대기 없이 재고 확인 → 재고 차감 → 주문 확정까지 바로 진행).
 실행은 비동기라 접수(202) 뒤 엔진 스레드가 돌린다. 그래서 사고 순간 몇 건은 RUNNING이다.
@@ -35,6 +39,9 @@ SKU = os.environ.get("DRILL_FLOW_SKU", "SKU-DRILL")
 STOCK = int(os.environ.get("DRILL_FLOW_STOCK", "1000000"))
 SLOW = float(os.environ.get("DRILL_FLOW_SLOW", "0.5"))
 DEDUCT_NODE = os.environ.get("DRILL_FLOW_DEDUCT_NODE", "n_deduct")
+WAIT_NODE = os.environ.get("DRILL_FLOW_WAIT_NODE", "n_wait")
+WAIT_MESSAGE = os.environ.get("DRILL_FLOW_WAIT_MESSAGE", "order-approval")
+HOLD_SKU = f"{SKU}-HOLD"
 LOG = os.path.join(STATE, "log")
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -142,6 +149,51 @@ def send_orders(run, sku, gap, numbers, lock, log):
         time.sleep(gap)
 
 
+def call(method, path, body=None, headers=None):
+    """앱의 API를 한 번 부르고 (HTTP 코드, 본문)을 돌려준다. 닿지 못하면 코드가 0이다."""
+    request = urllib.request.Request(f"{URL}{path}", method=method, data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", **(headers or {})})
+    try:
+        with OPENER.open(request, timeout=5) as response:
+            return response.status, json.loads(response.read() or "{}")
+    except urllib.error.HTTPError as error:
+        return error.code, {}
+    except (OSError, ValueError):
+        return 0, {}
+
+
+def hold():
+    """승인을 기다리는 주문을 하나 넣는다. 부하와 상품이 달라 부하의 재고 계산에 섞이지 않는다."""
+    if sql(f"INSERT INTO sample.stock (sku, qty) VALUES ('{HOLD_SKU}', 1000) ON CONFLICT (sku) DO UPDATE SET qty = EXCLUDED.qty") is None:
+        sys.exit("재고를 채우지 못했습니다 (DB 접속 확인)")
+    order = time.strftime("HD-%Y%m%d-%H%M%S", time.gmtime())
+    code, answer = call("POST", f"/run/{FLOW}", {"orderId": order, "sku": HOLD_SKU, "qty": 1, "amount": 1500000}, {"Idempotency-Key": order})
+    execution = answer.get("executionId")
+    if not accepted(code) or not execution:
+        sys.exit(f"승인 대기 주문을 넣지 못했습니다 (HTTP {code})")
+    with open(os.path.join(STATE, "hold"), "w", encoding="utf-8") as out:
+        out.write(execution)
+    print(f"승인 대기 주문: {order}, 실행 {execution}")
+
+
+def approve():
+    execution = read_state("hold")
+    signal = {"nodeId": WAIT_NODE, "messageName": WAIT_MESSAGE, "payload": {"approved": True}}
+    before = call("GET", f"/api/executions/{execution}")[1].get("status", "확인 못 함")
+    first = call("POST", f"/api/executions/{execution}/signal", signal)[0]
+    after = ""
+    for _ in range(30):
+        after = call("GET", f"/api/executions/{execution}")[1].get("status", "확인 못 함")
+        if after in ("DONE", "FAILED"):
+            break
+        time.sleep(0.5)
+    again = call("POST", f"/api/executions/{execution}/signal", signal)[0]
+    deducted = sql(f"SELECT 1000 - qty FROM sample.stock WHERE sku = '{HOLD_SKU}'")
+    fine = (before, first, after, again, deducted) == ("WAITING", 202, "DONE", 409, ["1"])
+    print(f"승인 대기 주문: 승인 전 {before}, 승인 {first}, 승인 뒤 {after}, 같은 승인을 다시 보내면 {again}, "
+          f"재고 차감 {deducted[0] if deducted else '확인 못 함'}회 → {'정확히 한 번 이어짐' if fine else '예상과 다름'}")
+
+
 def accepted(code):
     return code in (200, 202)
 
@@ -183,6 +235,9 @@ def report(after):
         else:
             between = rows[hit:resumed_index]
             failed = sum(1 for row in between if not accepted(row[3]))
+            answers = sorted(row[2] for row in rows if row[0] >= after and accepted(row[3]))
+            longest = max((later - earlier for earlier, later in zip(answers, answers[1:])), default=0)
+            print(f"접수가 가장 길게 없던 시간: {longest:.1f}초")
             print(f"주문 접수가 끊긴 시간: {resumed - last_ok:.1f}초 "
                   f"(마지막 정상 접수부터 다시 접수까지, 그사이 주문 {len(between)}건 중 실패 {failed}건)")
 
@@ -298,7 +353,9 @@ def main():
         subprocess.run(["systemctl", "reset-failed", "drill-flow"], capture_output=True)
         if os.path.exists(LOG):
             os.remove(LOG)
-        subprocess.run(["systemd-run", "--unit", "drill-flow", "--quiet", os.path.abspath(sys.argv[0]), "_loop", rate, workers],
+        # 이 명령에 준 DRILL_FLOW_... 값은 systemd-run이 띄우는 프로세스에 저절로 넘어가지 않는다
+        settings = [f"--setenv={name}={value}" for name, value in os.environ.items() if name.startswith("DRILL_FLOW_")]
+        subprocess.run(["systemd-run", "--unit", "drill-flow", "--quiet", *settings, os.path.abspath(sys.argv[0]), "_loop", rate, workers],
                        check=True)
         for _ in range(50):
             if os.path.exists(LOG) and os.path.getsize(LOG) > 0:
@@ -320,6 +377,10 @@ def main():
     elif command == "running":
         count = running_count()
         print("확인 못 함" if count is None else count)
+    elif command == "hold":
+        hold()
+    elif command == "approve":
+        approve()
     elif command == "watch":
         watch(int(sys.argv[2]) if len(sys.argv) > 2 else 180)
     else:

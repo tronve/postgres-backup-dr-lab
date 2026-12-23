@@ -1,0 +1,49 @@
+- name: k3s 설정 폴더
+  ansible.builtin.file:
+    path: /etc/rancher/k3s
+    state: directory
+    mode: "0755"
+
+# 쓰지 않는 부가 기능은 뺀다. 앞단(Traefik)이 없는 것은 app1과 같고, 앱은 NodePort 하나로 연다.
+- name: k3s 설정
+  ansible.builtin.copy:
+    dest: /etc/rancher/k3s/config.yaml
+    mode: "0600"
+    content: |
+      disable: [traefik, metrics-server, servicelb]
+      write-kubeconfig-mode: "0600"
+      secrets-encryption: true
+  notify: k3s 재시작
+
+- name: k3s 실행 파일 (릴리스의 해시와 같은지 확인)
+  ansible.builtin.get_url:
+    url: "https://github.com/k3s-io/k3s/releases/download/{{ k3s_server_version | urlencode }}/{{ k3s_server_binary }}"
+    dest: /usr/local/bin/k3s
+    mode: "0755"
+    checksum: "sha256:{{ k3s_server_sha256[k3s_server_arch] }}"
+  notify: k3s 재시작
+
+- name: k3s 설치 스크립트 (같은 버전의 것, 해시 확인)
+  ansible.builtin.get_url:
+    url: "https://raw.githubusercontent.com/k3s-io/k3s/{{ k3s_server_version | urlencode }}/install.sh"
+    dest: /usr/local/sbin/k3s-install.sh
+    mode: "0755"
+    checksum: "sha256:{{ k3s_server_install_sha256 }}"
+
+- name: 서비스 등록과 시작 (실행 파일은 위에서 받은 것을 씀)
+  ansible.builtin.command:
+    cmd: /usr/local/sbin/k3s-install.sh
+    creates: /etc/systemd/system/k3s.service
+  environment:
+    INSTALL_K3S_SKIP_DOWNLOAD: "true"
+
+- name: 설정이 바뀌었으면 여기서 재시작
+  ansible.builtin.meta: flush_handlers
+
+- name: 노드가 준비될 때까지 기다리기
+  ansible.builtin.command: k3s kubectl wait --for=condition=Ready node --all --timeout=5s
+  register: k3s_server_ready
+  until: k3s_server_ready.rc == 0
+  retries: 40
+  delay: 3
+  changed_when: false

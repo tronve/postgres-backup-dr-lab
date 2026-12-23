@@ -1,0 +1,19 @@
+# 정한 주소에서만 앱에 닿게 한다. NodePort로 온 요청은 서버의 방화벽(ufw)을 거치지 않아 여기서 막는다.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: drimflow-demo
+  labels:
+    app.kubernetes.io/name: drimflow-demo
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: drimflow-demo
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- range .Values.allowFrom }}
+        - ipBlock: {cidr: {{ . }}/32}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: http}

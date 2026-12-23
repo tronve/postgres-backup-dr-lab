@@ -1,0 +1,4 @@
+- name: k3s 재시작
+  ansible.builtin.systemd:
+    name: k3s
+    state: restarted

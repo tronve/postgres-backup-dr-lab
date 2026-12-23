@@ -8,7 +8,7 @@
 #   90초 뒤 푸는 예약 → 적용 → Mac에서 새로 SSH 로그인 시도 → 성공하면 예약 취소
 #   로그인이 안 되면 여기서 멈춘다. 그 서버는 90초 안에 스스로 방화벽을 끄고 SSH 설정을 되돌린다. 다음 서버는 건드리지 않는다.
 - name: 접근통제 (SSH와 방화벽, 한 대씩)
-  hosts: all
+  hosts: "{{ access_hosts | default('all') }}"
   serial: 1
   become: true
   gather_facts: false

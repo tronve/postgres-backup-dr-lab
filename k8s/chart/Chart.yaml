@@ -1,0 +1,5 @@
+apiVersion: v2
+name: drimflow-demo
+description: DrimFlow 데모 앱. DB는 클러스터 밖의 db1을 그대로 쓴다
+type: application
+version: 0.1.0   # 이 차트의 버전. 앱의 버전은 values.yaml의 image.tag

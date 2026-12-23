@@ -174,7 +174,7 @@ ansible-playbook offsite-test.yml   # AWS S3의 사본만으로 되살아나는�
 ./update-template.sh                # 견본 VM도 최신으로 (그동안 db1을 끕니다)
 ```
 
-준비 과정, 파일 설명, 견본 VM 만들기는 [docs/usage.md](docs/usage.md)에 있습니다. 구성은 역할 17개로 나뉘어 있고, 올릴 때마다 문법, 스크립트, 알림 규칙, 비밀 값 유출을 [자동으로 검사](docs/usage.md#자동-검사)합니다.
+준비 과정, 파일 설명, 견본 VM 만들기는 [docs/usage.md](docs/usage.md)에 있습니다. 구성은 역할 19개로 나뉘어 있고, 올릴 때마다 문법, 스크립트, 알림 규칙, 비밀 값 유출을 [자동으로 검사](docs/usage.md#자동-검사)합니다.
 
 ## 한계
 
