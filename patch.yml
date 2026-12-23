@@ -52,12 +52,18 @@
           changed_when: true
           when: inventory_hostname in groups['standby']
 
-        # 저장소 한 곳의 목록을 못 받아도(예: PGDG 미러 동기화 중) 나머지는 적용한다. 못 받은 것은 기록에 남긴다.
-        - name: 패키지 목록 갱신
+        # 저장소가 동기화 중이면 목록 일부를 못 받는다(PGDG, Ubuntu 모두 겪음). 목록이 빠진 채 업데이트하면 빠진 만큼은 "없음"으로 보이므로
+        # 잠시 뒤 다시 받아 본다. 그래도 안 되면 받은 만큼만 적용하고, 결과 줄과 기록에 다시 실행해야 한다고 남긴다.
+        - name: 패키지 목록 갱신 (일부를 못 받으면 20초 간격으로 다시)
           ansible.builtin.command: apt-get -o DPkg::Lock::Timeout=600 update
+          environment:
+            LC_ALL: C
           register: apt_update
+          until: apt_update.rc == 0 and 'Failed to fetch' not in apt_update.stderr
+          retries: 6
+          delay: 20
           changed_when: false
-          failed_when: false
+          ignore_errors: true
 
         - name: 업데이트 적용 (우리가 고친 설정 파일은 그대로 둠)
           ansible.builtin.apt:
@@ -132,7 +138,7 @@
 
     - name: 이 서버 결과
       ansible.builtin.debug:
-        msg: "{{ inventory_hostname }}: {{ patch_result }} / 바뀐 패키지 {{ (after.stdout_lines | default([])) | difference(before.stdout_lines) | reject('match', 'kernel ') | list | length }}개 / 재부팅 {{ (rebooted.elapsed ~ '초') if rebooted.elapsed is defined else '안 함' }}"
+        msg: "{{ inventory_hostname }}: {{ patch_result }} / 바뀐 패키지 {{ (after.stdout_lines | default([])) | difference(before.stdout_lines) | reject('match', 'kernel ') | list | length }}개 / 재부팅 {{ (rebooted.elapsed ~ '초') if rebooted.elapsed is defined else '안 함' }}{{ '' if apt_update is defined and apt_update is success else ' / 주의: 일부 저장소의 목록을 받지 못해 빠진 업데이트가 있을 수 있음. 나중에 --limit ' ~ inventory_hostname ~ ' 로 다시 실행' }}"
 
     - name: 실패했으면 다음 서버로 넘어가지 않기
       ansible.builtin.fail:

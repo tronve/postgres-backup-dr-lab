@@ -31,6 +31,7 @@ ISMS-P 인증 기준 101개 항목 중 서버 설정과 운영 기록으로 확�
 | `revoke-account.yml` | 계정 회수. 승인 목록에서 뺀 계정을 모든 서버와 DB에서 막음 |
 | `compliance/revocations/` | 회수할 때마다 남는 기록 |
 | `patch.yml`, `compliance/patches/` | 한 대씩 패치하는 절차와 그 기록 |
+| `cve-scan.yml` | 알려진 취약점(CVE) 점검. 결과는 `compliance/reports/cve-<시각>.md` |
 | `compliance/reports/` | 점검할 때마다 남는 보고서. 확인 기준마다 서버별 결과와 근거가 적힘 |
 
 ## 실행

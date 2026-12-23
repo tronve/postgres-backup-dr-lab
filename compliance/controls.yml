@@ -233,7 +233,7 @@ audit_checks:
     where: [local]
     cmd: |
       approved="{{ approved.db_login_roles | default([]) | join(' ') }}{{ approved.sudo_accounts | default([]) | join(' ') }}"
-      last=$(find compliance/reports -name '*.md' -mtime -7 2>/dev/null | sort | tail -1)
+      last=$(find compliance/reports -name '2*.md' -mtime -7 2>/dev/null | sort | tail -1)
       echo "승인 목록: $([ -n "$approved" ] && echo 있음 || echo 없음), 최근 7일 안의 점검 보고서: ${last:-없음}"
       [ -n "$approved" ] && [ -n "$last" ]
 
@@ -611,7 +611,7 @@ audit_checks:
     title: 보안 설정 점검(이 점검)을 한 기록이 최근 7일 안에 있다
     where: [local]
     cmd: |
-      last=$(find compliance/reports -name '*.md' -mtime -7 2>/dev/null | sort | tail -1)
+      last=$(find compliance/reports -name '2*.md' -mtime -7 2>/dev/null | sort | tail -1)
       echo "최근 7일 안의 점검 보고서: ${last:-없음}"
       [ -n "$last" ]
 

@@ -25,6 +25,7 @@
 | `files/make-db-cert`, `tasks/db-tls.yml`, `tasks/db-ca.yml` | DB 접속 암호화. Mac에서 인증서를 만들어 DB 서버에 두고, 접속하는 서버에는 확인용 CA 인증서를 둠 |
 | `db-tls-only.yml` | 암호화하지 않은 원격 DB 접속을 막음. 암호화하지 않은 접속이 남아 있으면 막지 않고 멈춤. `site.yml`이 부름 |
 | `patch.yml`, `tasks/cluster-health.yml` | 패치. 서버 한 대씩 전체가 정상인지 확인하고 업데이트하고 필요하면 재부팅. 기록은 `compliance/patches/` |
+| `cve-scan.yml`, `files/cve-report` | 설치된 Ubuntu 패키지를 공개된 취약점(CVE) 자료와 비교. 서버에서는 패키지 목록만 읽어 오고 비교는 Mac에서 grype로 함. 결과는 `compliance/reports/cve-<시각>.md` |
 | `docs/key-management.md`, `docs/recovery-objectives.md` | 비밀의 위치와 바꾸는 방법, 복구 목표 시간과 허용 손실 |
 | `audit.yml`, `compliance/` | ISMS-P 인증 기준 25개 항목을 직접 정한 확인 기준으로 자체 점검하고 보고서를 남김 ([설명](../compliance/README.md)) |
 | `restore.yml` | 백업 서버의 베이스 백업과 WAL로 DB 서버 복구 |
@@ -104,6 +105,12 @@ DB 계정은 데이터와 함께 백업됩니다. 회수하기 전의 백업으�
 
 ```bash
 ansible-playbook patch.yml
+```
+
+설치된 패키지에 알려진 취약점이 있는지 확인합니다. Mac에 grype가 필요합니다(`brew install grype`). 고칠 수 있는 것이 나오면 `patch.yml`을 실행하고 다시 확인합니다:
+
+```bash
+ansible-playbook cve-scan.yml
 ```
 
 데이터 복구만 따로 실행:

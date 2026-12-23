@@ -5,3 +5,4 @@ files/*.jar
 .drill-order
 .drill-result
 secrets/
+.cve/
