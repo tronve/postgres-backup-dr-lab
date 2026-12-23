@@ -226,6 +226,8 @@ cat "$(ls -t drills/*-flow-failover.log | head -n 1)"
 ./failback.sh                                 # 결과를 확인한 뒤에 되돌리기
 ```
 
+`WORKERS=8 caffeinate -i ./drill-flow-run.sh failover`처럼 줄 수를 늘리면 사고 순간 진행 중인 주문이 많아져, 드물게 나는 어긋남을 적은 횟수로 찾을 수 있습니다(실험 9).
+
 결과는 `drills/<시각>-flow-<방식>.log`에 남습니다. 앱 서버에서 `drill-flow report <사고 직전 주문 번호>`로 다시 낼 수 있지만, `failback.sh` 뒤에는 승격 뒤의 기록이 사라집니다.
 
 손으로 하던 예전 순서는 태그 `drill-1-manual`의 README에 있습니다.
