@@ -17,7 +17,8 @@ UTMCTL=${UTMCTL:-/Applications/UTM.app/Contents/MacOS/utmctl}
 WARM=${WARM:-20}
 AFTER=${AFTER:-15}
 WATCH=${WATCH:-150}
-RATE=${RATE:-20}
+RATE=${RATE:-20}         # 한 줄이 1초에 넣는 주문 수 (응답을 기다리므로 실제로는 조금 적다)
+WORKERS=${WORKERS:-1}    # 동시에 넣는 줄 수. 늘리면 사고 순간 진행 중인 주문이 많아진다
 case "$MODE" in failover|restore) ;; *) sed -n '2,11p' "$0"; exit 1 ;; esac
 
 now() { python3 -c 'import time; print(f"{time.time():.3f}")'; }
@@ -60,7 +61,8 @@ ansible all -b -m command -a "chronyc makestep" > /dev/null 2>&1 || true
 
 echo
 echo "== 부하 시작 (${WARM}초 흘린 뒤 사고)"
-on_app "drill-flow start $RATE" | tee -a "$LOG"
+on_app "drill-flow start $RATE $WORKERS" | tee -a "$LOG"
+[ "$WORKERS" = 1 ] || log "동시에 넣는 줄: $WORKERS"
 sleep "$WARM"
 
 # 사고 직전의 주문 번호. 결과는 이 번호 뒤에서 찾으므로 Mac과 앱 서버의 시계 차이에 기대지 않는다.

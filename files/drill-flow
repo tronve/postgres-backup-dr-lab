@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """drill-flow: 앱 서버에서 DrimFlow에 주문을 계속 넣고, 사고 뒤 실행이 어떻게 됐는지 센다 (훈련용).
 
-  drill-flow start [초당 횟수]   백그라운드로 시작 (systemd-run, 유닛 이름 drill-flow)
+  drill-flow start [초당 횟수] [동시에 넣는 수]   백그라운드로 시작 (systemd-run, 유닛 이름 drill-flow). 초당 횟수는 한 줄 기준
   drill-flow stop                멈춤
   drill-flow count               지금까지 보낸 주문 수 (사고 직전에 받아 두는 번호)
   drill-flow first-ack-after N   N번 뒤에서 접수가 흔들린 다음 처음 다시 접수된 시각 (없으면 빈 줄)
@@ -12,13 +12,16 @@
 주문 하나 = POST /wf/run/order-demo (100만 원 미만이라 승인 대기 없이 재고 확인 → 재고 차감 → 주문 확정까지 바로 진행).
 실행은 비동기라 접수(202) 뒤 엔진 스레드가 돌린다. 그래서 사고 순간 몇 건은 RUNNING이다.
 주문마다 재고를 1씩 줄이므로 "끝난(DONE) 실행 수 = 줄어든 재고"여야 한다. 다르면 두 번 차감됐거나 차감이 빠진 것이다.
+동시에 여러 줄로 넣으면 사고 순간 진행 중인 주문이 늘어, 드물게 나는 어긋남을 적은 횟수로 찾을 수 있다. 줄마다 상품이 다르다.
 접수 응답이 3초 안에 오지 않으면 실패로 친다.
 기록 한 줄: <번호> <보낸 시각 ns> <응답 시각 ns> <HTTP 코드, 응답 없으면 0> <실행 번호 또는 ->
 """
+import itertools
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -88,38 +91,55 @@ def read_log():
     return rows
 
 
-def run_loop(rate):
+def skus(workers):
+    """훈련 전용 상품. 줄마다 다른 상품을 써서 한 상품의 재고 줄을 서로 기다리지 않게 한다."""
+    return [SKU] + [f"{SKU}-{index}" for index in range(2, workers + 1)]
+
+
+def run_loop(rate, workers):
     run = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     os.makedirs(STATE, exist_ok=True)
     # 훈련 전용 상품의 재고를 넉넉히 채운다. 실제 시연용 상품(SKU-1001)의 재고는 건드리지 않는다.
-    if sql(f"INSERT INTO sample.stock (sku, qty) VALUES ('{SKU}', {STOCK}) "
+    values = ", ".join(f"('{sku}', {STOCK})" for sku in skus(workers))
+    if sql(f"INSERT INTO sample.stock (sku, qty) VALUES {values} "
            f"ON CONFLICT (sku) DO UPDATE SET qty = EXCLUDED.qty") is None:
         sys.exit("재고를 채우지 못했습니다 (DB 접속 확인)")
-    with open(os.path.join(STATE, "run"), "w", encoding="utf-8") as out:
-        out.write(run)
-    gap = 1.0 / rate
-    number = 0
+    for name, value in (("run", run), ("workers", str(workers))):
+        with open(os.path.join(STATE, name), "w", encoding="utf-8") as out:
+            out.write(value)
+    numbers = itertools.count(1)
+    lock = threading.Lock()
     with open(LOG, "w", encoding="utf-8") as log:
-        while True:
-            number += 1
-            order = f"LD-{run}-{number}"
-            body = json.dumps({"orderId": order, "sku": SKU, "qty": 1, "amount": 1000}).encode()
-            request = urllib.request.Request(f"{URL}/run/{FLOW}", data=body, method="POST",
-                                             headers={"Content-Type": "application/json", "Idempotency-Key": order})
-            code, execution = 0, "-"
-            sent = time.time_ns()
-            try:
-                with OPENER.open(request, timeout=3) as response:
-                    code = response.status
-                    execution = json.loads(response.read()).get("executionId") or "-"
-            except urllib.error.HTTPError as error:
-                code = error.code
-            except Exception:   # 연결 실패, 시간 초과
-                code = 0
-            answered = time.time_ns()
+        lines = [threading.Thread(target=send_orders, args=(run, sku, 1.0 / rate, numbers, lock, log)) for sku in skus(workers)]
+        for line in lines:
+            line.start()
+        for line in lines:
+            line.join()
+
+
+def send_orders(run, sku, gap, numbers, lock, log):
+    while True:
+        with lock:
+            number = next(numbers)
+        order = f"LD-{run}-{number}"
+        body = json.dumps({"orderId": order, "sku": sku, "qty": 1, "amount": 1000}).encode()
+        request = urllib.request.Request(f"{URL}/run/{FLOW}", data=body, method="POST",
+                                         headers={"Content-Type": "application/json", "Idempotency-Key": order})
+        code, execution = 0, "-"
+        sent = time.time_ns()
+        try:
+            with OPENER.open(request, timeout=3) as response:
+                code = response.status
+                execution = json.loads(response.read()).get("executionId") or "-"
+        except urllib.error.HTTPError as error:
+            code = error.code
+        except Exception:   # 연결 실패, 시간 초과
+            code = 0
+        answered = time.time_ns()
+        with lock:
             log.write(f"{number} {sent} {answered} {code} {execution}\n")
             log.flush()
-            time.sleep(gap)
+        time.sleep(gap)
 
 
 def accepted(code):
@@ -172,7 +192,9 @@ def report(after):
                 f"AND n.node_id = '{DEDUCT_NODE}' AND n.result_status = 'DONE' AND n.is_compensation = 'N'), "
                 f"COALESCE(round(extract(epoch FROM e.finished_at - e.started_at)::numeric, 1)::text, '') "
                 f"FROM {SCHEMA}.execution e WHERE e.input_json->>'orderId' LIKE 'LD-{run}-%'")
-    stock = sql(f"SELECT qty FROM sample.stock WHERE sku = '{SKU}'")
+    workers = int(read_state("workers", "1"))
+    names = ", ".join(f"'{sku}'" for sku in skus(workers))
+    stock = sql(f"SELECT sum(qty) FROM sample.stock WHERE sku IN ({names})")
     if found is None or not stock:
         print("DB에 물어보지 못했습니다")
         sys.exit(1)
@@ -200,11 +222,12 @@ def report(after):
     print(f"접수 실패로 보였지만 실행이 생긴 주문: {unanswered_exists}건")
 
     done = sum(1 for entry in by_order.values() if entry[1] == "DONE")
-    deducted = STOCK - int(stock[0])
+    filled = STOCK * workers
+    deducted = filled - int(stock[0])
     twice = sum(1 for entry in by_order.values() if entry[2] > 1)
     done_without = sum(1 for entry in by_order.values() if entry[1] == "DONE" and entry[2] != 1)
     verdict = "일치" if deducted == done else "불일치"
-    print(f"재고: {STOCK} → {stock[0]} (줄어든 수 {deducted}), 끝난(DONE) 실행 {done}건 → {verdict}")
+    print(f"재고: {filled} → {stock[0]} (줄어든 수 {deducted}), 끝난(DONE) 실행 {done}건 → {verdict}")
     print(f"재고 차감이 두 번 이상 기록된 실행: {twice}건, 끝났는데 차감 기록이 1회가 아닌 실행: {done_without}건")
     with_deduct = sum(entry[2] for entry in by_order.values())
     print(f"엔진 기록 기준 재고 차감: {with_deduct}회 → 줄어든 재고와 {'일치' if with_deduct == deducted else '불일치'}"
@@ -270,23 +293,25 @@ def main():
     command = sys.argv[1] if len(sys.argv) > 1 else ""
     if command == "start":
         rate = sys.argv[2] if len(sys.argv) > 2 else "20"
+        workers = sys.argv[3] if len(sys.argv) > 3 else "1"
         subprocess.run(["systemctl", "stop", "drill-flow"], capture_output=True)
         subprocess.run(["systemctl", "reset-failed", "drill-flow"], capture_output=True)
         if os.path.exists(LOG):
             os.remove(LOG)
-        subprocess.run(["systemd-run", "--unit", "drill-flow", "--quiet", os.path.abspath(sys.argv[0]), "_loop", rate], check=True)
+        subprocess.run(["systemd-run", "--unit", "drill-flow", "--quiet", os.path.abspath(sys.argv[0]), "_loop", rate, workers],
+                       check=True)
         for _ in range(50):
             if os.path.exists(LOG) and os.path.getsize(LOG) > 0:
                 break
             time.sleep(0.1)
         print(f"시작: 실행 {read_state('run')}, 대상 {URL}/run/{FLOW}")
     elif command == "_loop":
-        run_loop(float(sys.argv[2]) if len(sys.argv) > 2 else 20.0)
+        run_loop(float(sys.argv[2]) if len(sys.argv) > 2 else 20.0, int(sys.argv[3]) if len(sys.argv) > 3 else 1)
     elif command == "stop":
         subprocess.run(["systemctl", "stop", "drill-flow"], capture_output=True)
         print(f"멈춤: 보낸 주문 {len(read_log())}")
     elif command == "count":
-        print(len(read_log()))
+        print(max((row[0] for row in read_log()), default=0))
     elif command == "first-ack-after":
         _, _, resumed, _ = disturbance(read_log(), int(sys.argv[2]))
         print(f"{resumed:.3f}" if resumed else "")
