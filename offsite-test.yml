@@ -55,6 +55,10 @@
       FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY 1) s
 
   tasks:
+    - name: 사본을 푸는 도구가 있는지 확인 (없으면 ansible-playbook site.yml --limit standby)
+      ansible.builtin.command: which age rsync
+      changed_when: false
+
     - name: 되살려서 비교
       block:
         - name: 지난번 시험이 남긴 임시 PostgreSQL이 있으면 멈추기

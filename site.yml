@@ -1212,6 +1212,8 @@
     needed_packages:
       - postgresql-common
       - iputils-arping
+      - age
+      - rsync
       - "postgresql-{{ pg_version }}"
     pg_conf: "/etc/postgresql/{{ pg_version }}/main"
 
@@ -1223,15 +1225,18 @@
       failed_when: false
 
     - name: 패키지 목록 새로 받기 (빠진 패키지가 있을 때만)
-      ansible.builtin.apt:
-        update_cache: true
+      ansible.builtin.command: apt-get update
+      changed_when: false
+      failed_when: false  # 저장소 하나가 잠깐 깨져도 다른 목록으로 이어 감. 정말 못 받았으면 아래 설치가 실패함
       when: pkg_check.rc != 0 or (pkg_check.stdout_lines | select('ne', 'install ok installed') | list | length > 0)
 
-    - name: PGDG 저장소 설정 도구와 arping 설치 (arping은 DB 주소를 넘겨받았다고 알릴 때 씀)
+    - name: PGDG 저장소 설정 도구, arping(DB 주소를 넘겨받았다고 알릴 때), age와 rsync(offsite-test.yml이 사본을 풀 때) 설치
       ansible.builtin.apt:
         name:
           - postgresql-common
           - iputils-arping
+          - age
+          - rsync
         state: present
 
     - name: PGDG 저장소 등록
