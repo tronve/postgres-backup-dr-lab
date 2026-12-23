@@ -1,0 +1,79 @@
+- name: 필요한 패키지가 이미 있는지 확인
+  ansible.builtin.command: "dpkg-query -W -f '${Status}\\n' {{ drimflow_app_packages | join(' ') }}"
+  register: drimflow_app_pkg_check
+  changed_when: false
+  failed_when: false
+
+- name: 패키지 목록 새로 받기 (빠진 패키지가 있을 때만)
+  ansible.builtin.apt:
+    update_cache: true
+  when: drimflow_app_pkg_check.rc != 0 or (drimflow_app_pkg_check.stdout_lines | select('ne', 'install ok installed') | list | length > 0)
+
+- name: Java 21 실행 환경과 psql 설치 (psql은 부하 훈련용)
+  ansible.builtin.apt:
+    name: "{{ drimflow_app_packages }}"
+    state: present
+
+- name: 부하 훈련 도구 (앱의 DB 접속 정보로 쓰기를 보냄)
+  ansible.builtin.copy:
+    src: drill-load
+    dest: /usr/local/bin/drill-load
+    mode: "0755"
+
+- name: 주문 부하 훈련 도구 (앱에 주문을 계속 넣고 실행 상태를 셈)
+  ansible.builtin.copy:
+    src: drill-flow
+    dest: /usr/local/bin/drill-flow
+    mode: "0755"
+
+- name: 앱 실행용 사용자
+  ansible.builtin.user:
+    name: drimflow
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+
+- name: 앱 폴더
+  ansible.builtin.file:
+    path: /opt/drimflow
+    state: directory
+    owner: drimflow
+    group: drimflow
+    mode: "0755"
+
+- name: 앱 실행 파일 복사 (따로 빌드해 files/에 둔 것. Git에는 올리지 않음)
+  ansible.builtin.copy:
+    src: "{{ drimflow_app_jar }}"
+    dest: /opt/drimflow/drimflow-demo.jar
+    owner: drimflow
+    group: drimflow
+    mode: "0644"
+  notify: 앱 재시작
+
+- name: DB 서버를 확인할 CA 인증서
+  ansible.builtin.import_role:
+    name: db_ca
+
+# 앱은 주소(SPRING_DATASOURCE_URL)로, 훈련 도구는 PGSSL... 값으로 암호화와 서버 확인을 켠다
+- name: DB 접속 정보
+  ansible.builtin.template:
+    src: drimflow.env.j2
+    dest: /etc/drimflow.env
+    owner: root
+    group: root
+    mode: "0600"
+  notify: 앱 재시작
+
+- name: 앱 서비스 등록
+  ansible.builtin.copy:
+    src: drimflow.service
+    dest: /etc/systemd/system/drimflow.service
+    mode: "0644"
+  notify: 앱 재시작
+
+- name: 앱 서비스 켜기
+  ansible.builtin.systemd:
+    name: drimflow
+    daemon_reload: true
+    enabled: true
+    state: started

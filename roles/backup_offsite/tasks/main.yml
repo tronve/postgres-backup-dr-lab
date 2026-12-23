@@ -1,0 +1,42 @@
+- name: 다른 장소에 올릴 준비가 됐을 때만 (secrets/offsite.json이 있을 때)
+  when: backup_offsite_conf | length > 0
+  block:
+    - name: 올리는 스크립트
+      ansible.builtin.copy:
+        src: pg-offsite-sync
+        dest: /usr/local/bin/pg-offsite-sync
+        mode: "0755"
+
+    - name: 저장소 이름과 올리기 전용 키 (pgbackup 계정만 읽음)
+      ansible.builtin.copy:
+        content: "{{ backup_offsite_conf }}\n"
+        dest: /etc/pg-backup/offsite.json
+        owner: pgbackup
+        group: pgbackup
+        mode: "0600"
+      no_log: true
+
+    - name: 올리기 작업 정의
+      ansible.builtin.template:
+        src: pg-offsite-sync.service.j2
+        dest: /etc/systemd/system/pg-offsite-sync.service
+        mode: "0644"
+
+    - name: 올리기 타이머 정의 (1분마다)
+      ansible.builtin.copy:
+        src: pg-offsite-sync.timer
+        dest: /etc/systemd/system/pg-offsite-sync.timer
+        mode: "0644"
+
+    - name: 지금 한 번 올리기 (처음에는 보관 중인 백업을 모두 올리느라 몇 분 걸릴 수 있음)
+      ansible.builtin.systemd:
+        name: pg-offsite-sync.service
+        state: started
+        daemon_reload: true
+      changed_when: false
+
+    - name: 올리기 타이머 켜기
+      ansible.builtin.systemd:
+        name: pg-offsite-sync.timer
+        state: started
+        enabled: true

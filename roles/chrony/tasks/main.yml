@@ -1,0 +1,6 @@
+- name: 시계가 1초 넘게 어긋나면 언제든 한 번에 맞추기
+  ansible.builtin.lineinfile:
+    path: /etc/chrony/chrony.conf
+    regexp: "^makestep"
+    line: makestep 1 -1
+  notify: chrony 재시작

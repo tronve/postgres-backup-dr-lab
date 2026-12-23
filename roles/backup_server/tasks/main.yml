@@ -1,0 +1,32 @@
+- name: 패키지 (rsync, 백업 암호화 도구 age, PostgreSQL 클라이언트. 서버는 설치하지 않음)
+  ansible.builtin.import_role:
+    name: pgdg
+  vars:
+    pgdg_tools: [postgresql-common, rsync, age]
+    pgdg_postgres: "postgresql-client-{{ pg_version }}"
+
+- name: 백업 전용 계정
+  ansible.builtin.user:
+    name: pgbackup
+    shell: /bin/bash
+
+- name: 보관 폴더
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: pgbackup
+    group: pgbackup
+    mode: "0700"
+  loop:
+    - "{{ backup_root }}"
+    - "{{ backup_root }}/wal-push"
+    - "{{ backup_root }}/wal-stream"
+    - "{{ backup_root }}/base"
+
+- name: 복제 계정 비밀번호 파일
+  ansible.builtin.copy:
+    dest: /home/pgbackup/.pgpass
+    owner: pgbackup
+    group: pgbackup
+    mode: "0600"
+    content: "{{ db_host }}:5432:*:{{ repl_user }}:{{ repl_password }}\n"

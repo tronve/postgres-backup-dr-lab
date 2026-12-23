@@ -1,0 +1,3 @@
+# 설정을 바꾸면 부르는 처리(재시작, 다시 읽기)
+dependencies:
+  - role: postgres_handlers

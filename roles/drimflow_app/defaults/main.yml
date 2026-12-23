@@ -1,0 +1,4 @@
+drimflow_app_jar: "{{ playbook_dir }}/files/drimflow-demo.jar"
+drimflow_app_packages:
+  - openjdk-21-jre-headless
+  - postgresql-client  # psql. 부하 훈련용

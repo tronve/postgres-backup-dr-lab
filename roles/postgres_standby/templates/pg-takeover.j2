@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# site.yml이 만든다. drill-load-run.sh failover가 부른다.
+# 1. 승격: 받은 WAL을 끝까지 재생하고 읽기/쓰기 서버가 됨
+# 2. DB 주소 {{ db_host }}를 이 서버에 붙이고, 같은 네트워크에 "이 주소는 이제 여기"라고 알림 (gratuitous ARP)
+#    앱, 백업 서버, 감시 서버가 설정을 바꾸지 않고 그대로 이 서버로 붙는다.
+# 3. 백업 서버가 이어서 WAL을 받을 복제 슬롯 {{ wal_slot }}을 만듦 (슬롯은 복제로 넘어오지 않음)
+#    서비스를 먼저 살리고 만든다. 백업 서버의 pg_receivewal은 5초마다 다시 붙으므로 사람이 할 일은 없다.
+set -euo pipefail
+pg_ctlcluster {{ pg_version }} main promote
+for _ in $(seq 100); do
+  [ "$(runuser -u postgres -- psql -XAtc 'SELECT pg_is_in_recovery()')" = f ] && break
+  sleep 0.1
+done
+[ "$(runuser -u postgres -- psql -XAtc 'SELECT pg_is_in_recovery()')" = f ] || { echo "승격이 10초 안에 끝나지 않음"; exit 1; }
+ip addr add {{ db_host }}/24 dev {{ ansible_facts['default_ipv4']['interface'] }}
+arping -q -c 3 -U -I {{ ansible_facts['default_ipv4']['interface'] }} {{ db_host }} || true
+runuser -u postgres -- psql -XAtqc "SELECT pg_create_physical_replication_slot('{{ wal_slot }}', true) WHERE NOT EXISTS (SELECT FROM pg_replication_slots WHERE slot_name = '{{ wal_slot }}')" > /dev/null \
+  || echo "경고: 백업용 복제 슬롯을 만들지 못함. 서비스는 되지만 백업이 이어지지 않음" >&2
+echo "승격 끝, {{ db_host }} 넘겨받음"

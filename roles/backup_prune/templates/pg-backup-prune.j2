@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# 최근 KEEP개의 베이스 백업만 남기고, 남긴 것 중 가장 오래된 백업보다 앞선 WAL을 지운다.
+set -euo pipefail
+KEEP={{ backup_keep }}
+ROOT={{ backup_root }}
+
+total=$(ls -1 "$ROOT/base" | wc -l)
+if [ "$total" -eq 0 ]; then
+  echo "베이스 백업이 없어 아무것도 지우지 않음"
+  exit 0
+fi
+
+# 1) 오래된 베이스 백업 삭제
+ls -1 "$ROOT/base" | sort | head -n -"$KEEP" | while read -r old; do
+  rm -rf "$ROOT/base/$old"
+  echo "베이스 백업 삭제: $old"
+done
+
+# 2) 남은 것 중 가장 오래된 백업이 시작된 WAL 파일 이름
+oldest=$(ls -1 "$ROOT/base" | sort | head -n 1)
+start=$(sed -n 's/^START WAL LOCATION.*(file \([0-9A-F]*\))$/\1/p' "$ROOT/base/$oldest/backup_label" 2>/dev/null || true)
+if [ -z "$start" ]; then
+  echo "시작 WAL을 찾지 못해 WAL은 지우지 않음" >&2
+  exit 1
+fi
+
+# 3) 그보다 앞선 WAL 삭제
+removed=0
+for dir in "$ROOT/wal-push" "$ROOT/wal-stream"; do
+  for f in "$dir"/*; do
+    [ -e "$f" ] || continue
+    name=$(basename "$f")
+    seg=${name:0:24}
+    if [[ "$seg" =~ ^[0-9A-F]{24}$ && "$seg" < "$start" ]]; then
+      rm -f "$f"
+      removed=$((removed + 1))
+    fi
+  done
+done
+echo "기준 백업 $oldest (시작 WAL $start), WAL $removed개 삭제, 베이스 백업 $(ls -1 "$ROOT/base" | wc -l)개 보관"

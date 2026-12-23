@@ -1,0 +1,5 @@
+- name: 점검 타이머 다시 시작
+  ansible.builtin.systemd:
+    name: pg-monitor.timer
+    state: restarted
+    daemon_reload: true

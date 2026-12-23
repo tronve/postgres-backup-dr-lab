@@ -1,0 +1,30 @@
+- name: 청소 스크립트
+  ansible.builtin.template:
+    src: pg-backup-prune.j2
+    dest: /usr/local/bin/pg-backup-prune
+    mode: "0755"
+
+- name: 되돌린 뒤 필요 없어진 백업을 옆으로 치우는 스크립트 (failback.sh가 부름)
+  ansible.builtin.template:
+    src: pg-backup-setaside.j2
+    dest: /usr/local/bin/pg-backup-setaside
+    mode: "0755"
+
+- name: 청소 작업 정의
+  ansible.builtin.copy:
+    src: pg-backup-prune.service
+    dest: /etc/systemd/system/pg-backup-prune.service
+    mode: "0644"
+
+- name: 청소 타이머 정의
+  ansible.builtin.copy:
+    src: pg-backup-prune.timer
+    dest: /etc/systemd/system/pg-backup-prune.timer
+    mode: "0644"
+
+- name: 청소 타이머 켜기
+  ansible.builtin.systemd:
+    name: pg-backup-prune.timer
+    state: started
+    enabled: true
+    daemon_reload: true

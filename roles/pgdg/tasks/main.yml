@@ -1,0 +1,31 @@
+# PostgreSQL 공식 저장소(PGDG)의 패키지를 넣는다. 백업 서버, DB 서버, 대기 서버가 같이 쓴다.
+#   pgdg_tools     저장소를 등록하기 전에 넣을 도구. postgresql-common이 등록 스크립트를 갖고 있다
+#   pgdg_postgres  저장소를 등록한 뒤에 넣을 PostgreSQL 패키지 하나
+- name: 필요한 패키지가 이미 있는지 확인
+  ansible.builtin.command: "dpkg-query -W -f '${Status}\\n' {{ (pgdg_tools + [pgdg_postgres]) | join(' ') }}"
+  register: pgdg_check
+  changed_when: false
+  failed_when: false
+
+# 패키지가 이미 다 있으면 외부 저장소에 접속하지 않는다. 저장소가 잠깐 깨져도 구성과 복구가 멈추지 않게 하기 위함.
+# DB 서버는 견본 VM(template.yml)에 미리 넣어 두므로 복구 때 이 단계를 건너뛴다.
+- name: 패키지 목록 새로 받기 (빠진 패키지가 있을 때만)
+  ansible.builtin.command: apt-get update  # noqa: command-instead-of-module (모듈은 저장소 하나만 실패해도 멈춤)
+  changed_when: false
+  failed_when: false  # 저장소 하나가 잠깐 깨져도 다른 목록으로 이어 감. 정말 못 받았으면 아래 설치가 실패함
+  when: pgdg_check.rc != 0 or (pgdg_check.stdout_lines | select('ne', 'install ok installed') | list | length > 0)
+
+- name: PGDG 저장소 설정 도구와 함께 쓰는 도구 설치
+  ansible.builtin.apt:
+    name: "{{ pgdg_tools }}"
+    state: present
+
+- name: PGDG 저장소 등록 (등록하면서 패키지 목록도 새로 받음)
+  ansible.builtin.command: /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+  args:
+    creates: /etc/apt/sources.list.d/pgdg.sources
+
+- name: PostgreSQL 패키지 설치
+  ansible.builtin.apt:
+    name: "{{ pgdg_postgres }}"
+    state: present

@@ -1,0 +1,11 @@
+[Unit]
+Description=PostgreSQL backup monitoring checks (pg-monitor)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=pgbackup
+StateDirectory=pg-monitor
+Environment=PGPASSFILE=/home/pgbackup/.pgpass PGSSLMODE=verify-full PGSSLROOTCERT={{ db_ca_file }}
+ExecStart=/usr/local/bin/pg-monitor

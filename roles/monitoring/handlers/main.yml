@@ -1,0 +1,19 @@
+- name: Prometheus 설정 다시 읽기
+  ansible.builtin.systemd:
+    name: prometheus
+    state: reloaded
+
+- name: Alertmanager 재시작
+  ansible.builtin.systemd:
+    name: prometheus-alertmanager
+    state: restarted
+
+- name: postgres_exporter 재시작
+  ansible.builtin.systemd:
+    name: prometheus-postgres-exporter
+    state: restarted
+
+- name: Grafana 재시작
+  ansible.builtin.systemd:
+    name: grafana-server
+    state: restarted

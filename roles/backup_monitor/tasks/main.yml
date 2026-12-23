@@ -1,0 +1,57 @@
+- name: 알림을 보낼 curl이 있는지 확인
+  ansible.builtin.command: which curl
+  register: backup_monitor_curl
+  changed_when: false
+  failed_when: false
+
+- name: curl 설치 (없을 때만)
+  ansible.builtin.apt:
+    name: curl
+    state: present
+    update_cache: true
+  when: backup_monitor_curl.rc != 0
+
+# 점검 내용은 files/pg-monitor 맨 위에 적혀 있다. 서비스가 켜져 있다는 표시와 실제로 받고 있는지를 따로 본다.
+- name: 점검 스크립트
+  ansible.builtin.copy:
+    src: pg-monitor
+    dest: /usr/local/bin/pg-monitor
+    mode: "0755"
+
+- name: 점검 설정 (알림 주소가 들어 있어 pgbackup 계정만 읽음)
+  ansible.builtin.template:
+    src: pg-monitor.env.j2
+    dest: /etc/pg-monitor.env
+    owner: pgbackup
+    group: pgbackup
+    mode: "0600"
+  no_log: true  # 알림 주소가 화면에 찍히지 않게
+
+- name: 점검 작업 정의 (무엇을)
+  ansible.builtin.template:
+    src: pg-monitor.service.j2
+    dest: /etc/systemd/system/pg-monitor.service
+    mode: "0644"
+
+- name: 점검 타이머 정의 (언제)
+  ansible.builtin.template:
+    src: pg-monitor.timer.j2
+    dest: /etc/systemd/system/pg-monitor.timer
+    mode: "0644"
+  notify: 점검 타이머 다시 시작
+
+# pg-monitor가 쓰는 지표 파일을 node_exporter가 읽게 연결한다. 감시 서버는 이걸로 pg-monitor가 멈췄는지 안다.
+- name: 점검 결과 지표를 node_exporter에 연결
+  ansible.builtin.file:
+    src: /var/lib/pg-monitor/metrics.prom
+    dest: /var/lib/prometheus/node-exporter/pg_monitor.prom
+    state: link
+    force: true
+    follow: false
+
+- name: 점검 타이머 켜기
+  ansible.builtin.systemd:
+    name: pg-monitor.timer
+    state: started
+    enabled: true
+    daemon_reload: true

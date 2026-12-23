@@ -1,0 +1,10 @@
+# DB 서버와 대기 서버의 PostgreSQL을 다시 켜거나 설정을 다시 읽게 한다. postgres_primary, postgres_accounts, postgres_standby, db_tls가 같이 쓴다.
+- name: PostgreSQL 재시작
+  ansible.builtin.service:
+    name: postgresql
+    state: restarted
+
+- name: 접속 규칙 다시 읽기
+  ansible.builtin.service:
+    name: "postgresql@{{ pg_version }}-main"
+    state: reloaded

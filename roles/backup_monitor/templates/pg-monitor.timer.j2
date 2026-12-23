@@ -1,0 +1,10 @@
+[Unit]
+Description=Run pg-monitor every {{ monitor_interval_sec }} seconds
+
+[Timer]
+OnActiveSec=5s
+OnUnitActiveSec={{ monitor_interval_sec }}s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

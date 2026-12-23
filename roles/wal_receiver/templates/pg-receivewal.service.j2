@@ -1,0 +1,17 @@
+[Unit]
+Description=PostgreSQL WAL streaming receiver (pg_receivewal)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pgbackup
+# DB 서버가 말없이 사라지거나 대기 서버로 바뀌면 10초 안에 알아채고 끝난다. 그러면 아래 Restart가 5초 뒤 새 DB 서버에 다시 붙인다.
+ExecStart={{ pg_bin }}/pg_receivewal -d "host={{ db_host }} user={{ repl_user }} {{ db_tls }} tcp_user_timeout=10000 keepalives_idle=5 keepalives_interval=2 keepalives_count=3" -D {{ backup_root }}/wal-stream -S {{ wal_slot }} --synchronous --no-password
+Restart=always
+RestartSec=5
+# DB 서버가 응답 없이 사라지면 pg_receivewal은 종료 인사를 기다리느라 멈추지 않는다 (훈련에서 91초 뒤 강제 종료됨).
+# --synchronous 라 받은 데이터는 이미 디스크에 있으므로 5초만 기다리고 강제 종료해도 잃는 것이 없다.
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

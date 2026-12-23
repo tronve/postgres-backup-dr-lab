@@ -3,7 +3,7 @@ log_port: 5514            # 감시 서버가 다른 서버의 기록을 받는 �
 log_keep_days: 365        # 모은 기록을 보관하는 날 수
 log_dir: /var/log/remote  # 감시 서버에서 모아 두는 곳. 서버 이름별 폴더에 auth.log, db.log, firewall.log
 
-# 5분 안에 이만큼이면 알린다 (templates/alert-rules.yml.j2)
+# 5분 안에 이만큼이면 알린다 (roles/monitoring/templates/alert-rules.yml.j2)
 alert_ssh_failures: 5       # SSH 로그인 실패
 alert_db_password: 3        # DB 비밀번호 틀림
 alert_db_rejected: 1        # DB의 접속 허용 목록에 없는 접속. 평소에는 0이어야 하므로 한 번이라도 알림

@@ -1,0 +1,9 @@
+[Unit]
+Description=Copy encrypted PostgreSQL backups to S3
+After=network-online.target pg-backup-encrypt.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=pgbackup
+ExecStart=/usr/local/bin/pg-offsite-sync {{ backup_root }} /etc/pg-backup/offsite.json

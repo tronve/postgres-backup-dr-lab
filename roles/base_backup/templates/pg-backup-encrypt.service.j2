@@ -1,0 +1,7 @@
+[Unit]
+Description=Encrypt received PostgreSQL WAL files
+
+[Service]
+Type=oneshot
+User=pgbackup
+ExecStart=/usr/local/bin/pg-backup-encrypt {{ backup_root }} /etc/pg-backup/recipient.txt

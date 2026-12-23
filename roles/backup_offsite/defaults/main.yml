@@ -1,0 +1,2 @@
+# 저장소 이름과 올리기 전용 키. 파일이 없으면 비어 있고, 그러면 이 역할은 아무것도 하지 않는다.
+backup_offsite_conf: "{{ lookup('ansible.builtin.file', offsite_key_file, errors='ignore') | default('', true) }}"

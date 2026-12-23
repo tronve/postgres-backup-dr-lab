@@ -1,0 +1,29 @@
+- name: node_exporter가 이미 있는지 확인
+  ansible.builtin.command: "dpkg-query -W -f '${Status}' prometheus-node-exporter"
+  register: node_exporter_check
+  changed_when: false
+  failed_when: false
+
+# node_exporter는 Ubuntu 저장소에 있다. 다른 저장소(PGDG 등)의 목록 받기가 실패해도 설치는 되므로 그 실패로 멈추지 않는다.
+# 2026-12-18 실제로 PGDG 미러가 동기화 중이라 목록 크기가 맞지 않아 멈춘 적이 있다.
+- name: 패키지 목록 새로 받기 (없을 때만, 일부 저장소 실패는 무시)
+  ansible.builtin.command: apt-get update  # noqa: command-instead-of-module (모듈은 저장소 하나만 실패해도 멈춤)
+  changed_when: false
+  failed_when: false
+  when: node_exporter_check.stdout != 'install ok installed'
+
+# DB 서버는 견본 VM(template.yml)에 미리 넣어 두어, 복구 때 이 단계가 외부 저장소에 접속하지 않는다.
+# 오래 꺼져 있던 서버는 켜자마자 자동 보안 업데이트(unattended-upgrades)가 돌며 잠금을 쥐고 있으니 최대 10분 기다린다.
+- name: node_exporter 설치 (없을 때만, 딸린 수집 타이머들은 빼고)
+  ansible.builtin.apt:
+    name: prometheus-node-exporter
+    state: present
+    install_recommends: false
+    lock_timeout: 600
+  when: node_exporter_check.stdout != 'install ok installed'
+
+- name: node_exporter 실행, 부팅 시 자동 시작
+  ansible.builtin.systemd:
+    name: prometheus-node-exporter
+    state: started
+    enabled: true

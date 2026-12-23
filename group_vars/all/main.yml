@@ -30,7 +30,7 @@ drill_order:
   amount: 1500000
 drill_stock_sql: "SELECT qty FROM sample.stock WHERE sku = '{{ drill_order.sku }}'"
 
-# 감시(files/pg-monitor)가 쓰는 값. 알림을 보낼 웹훅 주소는 secret.yml의 alert_webhook_url에 둔다(없으면 기록 파일에만 남김).
+# 감시(roles/backup_monitor/files/pg-monitor)가 쓰는 값. 알림을 보낼 웹훅 주소는 secret.yml의 alert_webhook_url에 둔다(없으면 기록 파일에만 남김).
 monitor_interval_sec: 30           # 점검 간격
 monitor_fail_after: 2              # 몇 번 연속 실패하면 알릴지
 monitor_backup_max_age_hours: 26   # 마지막 베이스 백업이 이보다 오래되면 알림 (매일 03:00 백업 + 여유 2시간)
@@ -41,12 +41,15 @@ monitor_disk_max_percent: 85
 # 감시용 DB 계정과 Grafana 관리자 비밀번호는 처음 실행할 때 secrets/ 폴더에 무작위로 만들어진다 (Git에 올리지 않음).
 monitor_host: "{{ hostvars[groups['monitor'][0]].ansible_host }}"
 monitor_db_user: pgmon
-monitor_db_password: "{{ lookup('ansible.builtin.password', playbook_dir + '/secrets/monitor_db_password', chars=['ascii_letters', 'digits'], length=24) }}"
-grafana_admin_password: "{{ lookup('ansible.builtin.password', playbook_dir + '/secrets/grafana_admin_password', chars=['ascii_letters', 'digits'], length=20) }}"
+monitor_db_password: >-
+  {{ lookup('ansible.builtin.password', playbook_dir + '/secrets/monitor_db_password', chars=['ascii_letters', 'digits'], length=24) }}
+grafana_admin_password: >-
+  {{ lookup('ansible.builtin.password', playbook_dir + '/secrets/grafana_admin_password', chars=['ascii_letters', 'digits'], length=20) }}
 prom_db_scrape_sec: 5     # DB 지표를 몇 초마다 가져올지 (다른 지표는 15초)
 prom_db_down_for_sec: 15  # DB가 이만큼 계속 응답하지 않으면 알림
 am_group_wait_sec: 5      # 알림을 모아 보내기 전에 기다리는 시간
-am_group_interval_sec: 10 # 같은 묶음에 새 알림이 생겼을 때 기다리는 시간. 기본값 5분이면, 정상 복귀 뒤 15분 안에 다시 난 사고의 알림이 늦거나 아예 안 감
+# 같은 묶음에 새 알림이 생겼을 때 기다리는 시간. 기본값 5분이면, 정상 복귀 뒤 15분 안에 다시 난 사고의 알림이 늦거나 아예 안 감
+am_group_interval_sec: 10
 
 # 대기 서버(db2)와 부하 중 사고 훈련(drill-load-run.sh)이 쓰는 값.
 # db2는 db1의 실시간 복사본으로 대기하다가, 승격 훈련에서 DB 주소(db_host)를 넘겨받는다.

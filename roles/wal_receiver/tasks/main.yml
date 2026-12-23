@@ -1,0 +1,44 @@
+- name: DB 서버를 확인할 CA 인증서
+  ansible.builtin.import_role:
+    name: db_ca
+
+- name: 복제 슬롯 만들기 (없을 때만)
+  ansible.builtin.command:
+    argv:
+      - runuser
+      - -u
+      - pgbackup
+      - --
+      - "{{ pg_bin }}/pg_receivewal"
+      - --create-slot
+      - --if-not-exists
+      - -h
+      - "{{ db_host }}"
+      - -U
+      - "{{ repl_user }}"
+      - -S
+      - "{{ wal_slot }}"
+      - --no-password
+  environment:
+    PGPASSFILE: /home/pgbackup/.pgpass
+    PGSSLMODE: verify-full
+    PGSSLROOTCERT: "{{ db_ca_file }}"
+  changed_when: false
+
+- name: pg_receivewal 서비스 정의
+  ansible.builtin.template:
+    src: pg-receivewal.service.j2
+    dest: /etc/systemd/system/pg-receivewal.service
+    mode: "0644"
+  notify: pg_receivewal 재시작
+
+- name: pg_receivewal 실행, 부팅 시 자동 시작
+  ansible.builtin.systemd:
+    name: pg-receivewal
+    state: started
+    enabled: true
+    daemon_reload: true
+
+# 다음 역할로 넘어가기 전에 적용을 끝낸다
+- name: 지금 적용
+  ansible.builtin.meta: flush_handlers

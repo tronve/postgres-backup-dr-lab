@@ -1,0 +1,66 @@
+- name: PostgreSQL이 접속을 받을 때까지 기다리기 (앞에서 재시작했을 수 있음)
+  ansible.builtin.command: "{{ pg_bin }}/pg_isready -q"
+  register: postgres_accounts_ready
+  until: postgres_accounts_ready.rc == 0
+  retries: 60
+  delay: 1
+  changed_when: false
+
+- name: 앱 계정 만들기
+  ansible.builtin.command:
+    argv:
+      - runuser
+      - -u
+      - postgres
+      - --
+      - psql
+      - -c
+      - >-
+        DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{{ app_db_user }}')
+        THEN CREATE ROLE {{ app_db_user }} LOGIN PASSWORD '{{ app_db_password }}'; RAISE NOTICE 'created'; END IF; END $$;
+  register: postgres_accounts_app_role
+  changed_when: "'created' in postgres_accounts_app_role.stderr"
+
+- name: 앱 DB 만들기
+  ansible.builtin.shell: |
+    set -o pipefail
+    if runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_database WHERE datname = '{{ app_db_name }}'" | grep 1 > /dev/null; then
+      echo exists
+    else
+      runuser -u postgres -- createdb -O {{ app_db_user }} {{ app_db_name }} && echo created
+    fi
+  args:
+    executable: /bin/bash
+  register: postgres_accounts_app_db
+  changed_when: "'created' in postgres_accounts_app_db.stdout"
+
+# 처음에는 VM 네트워크 전체(192.168.64.0/24)를 허용했다. regexp가 그 줄을 찾아 앱 서버 한 대로 바꾼다.
+- name: 앱 계정은 앱 서버에서만 접속 허용
+  ansible.builtin.lineinfile:
+    path: /etc/postgresql/{{ pg_version }}/main/pg_hba.conf
+    regexp: "^hostssl {{ app_db_name }} {{ app_db_user }} "
+    line: "hostssl {{ app_db_name }} {{ app_db_user }} {{ app_host }}/32 scram-sha-256"
+  notify: 접속 규칙 다시 읽기
+
+# 계정은 데이터와 함께 백업되므로, 복구한 DB에는 이미 있다. 접속 규칙(pg_hba.conf)은 데이터 밖이라 매번 넣는다.
+- name: 감시용 계정 만들기 (없을 때만, 읽기 전용 감시 권한 pg_monitor)
+  ansible.builtin.command:
+    argv:
+      - runuser
+      - -u
+      - postgres
+      - --
+      - psql
+      - -c
+      - >-
+        DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{{ monitor_db_user }}')
+        THEN CREATE ROLE {{ monitor_db_user }} LOGIN PASSWORD '{{ monitor_db_password }}' IN ROLE pg_monitor; RAISE NOTICE 'created'; END IF; END $$;
+  register: postgres_accounts_monitor_role
+  changed_when: "'created' in postgres_accounts_monitor_role.stderr"
+  no_log: true
+
+- name: 감시 서버의 접속만 허용
+  ansible.builtin.lineinfile:
+    path: /etc/postgresql/{{ pg_version }}/main/pg_hba.conf
+    line: "hostssl postgres {{ monitor_db_user }} {{ monitor_host }}/32 scram-sha-256"
+  notify: 접속 규칙 다시 읽기

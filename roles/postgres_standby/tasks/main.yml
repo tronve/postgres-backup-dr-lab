@@ -1,0 +1,72 @@
+- name: 패키지 (DB 서버와 같은 버전. arping은 DB 주소를 넘겨받았다고 알릴 때, age와 rsync는 offsite-test.yml이 사본을 풀 때 씀)
+  ansible.builtin.import_role:
+    name: pgdg
+  vars:
+    pgdg_tools: [postgresql-common, iputils-arping, age, rsync]
+    pgdg_postgres: "postgresql-{{ pg_version }}"
+
+- name: 복제 계정 비밀번호 파일 (postgres 계정만 읽음)
+  ansible.builtin.copy:
+    dest: /var/lib/postgresql/.pgpass
+    owner: postgres
+    group: postgres
+    mode: "0600"
+    content: "{{ db_host }}:5432:*:{{ repl_user }}:{{ repl_password }}\n"
+  no_log: true
+
+- name: 다른 서버의 접속 받기 (승격하면 앱과 감시가 이 서버에 붙음)
+  ansible.builtin.copy:
+    dest: "{{ postgres_standby_conf_dir }}/conf.d/20-network.conf"
+    owner: postgres
+    group: postgres
+    mode: "0644"
+    content: |
+      listen_addresses = '*'
+  notify: PostgreSQL 재시작
+
+- name: DB 접속 암호화 (서버 인증서. 승격하면 이 인증서로 접속을 받음)
+  ansible.builtin.import_role:
+    name: db_tls
+
+# standby.signal이 있을 때만 쓰이는 설정. application_name은 DB 서버가 동기 복제에서 이 서버를 알아보는 이름이다.
+- name: 대기 설정 (어디서 받을지, 어느 슬롯을 쓸지)
+  ansible.builtin.copy:
+    dest: "{{ postgres_standby_conf_dir }}/conf.d/50-standby.conf"
+    owner: postgres
+    group: postgres
+    mode: "0644"
+    content: |
+      primary_conninfo = '{{ postgres_standby_conninfo }}'
+      primary_slot_name = '{{ standby_slot }}'
+      hot_standby = on
+  notify: 접속 규칙 다시 읽기
+
+- name: 승격 뒤에 받을 접속 허용 (앱, 감시, 백업. DB 서버와 같은 규칙)
+  ansible.builtin.lineinfile:
+    path: "{{ postgres_standby_conf_dir }}/pg_hba.conf"
+    regexp: "^{{ item.who }} "
+    line: "{{ item.who }} {{ item.from }}/32 scram-sha-256"
+  loop:
+    - { who: "hostssl {{ app_db_name }} {{ app_db_user }}", from: "{{ app_host }}" }
+    - { who: "hostssl postgres {{ monitor_db_user }}", from: "{{ monitor_host }}" }
+    # 이 줄이 없어서 2026-12-18 승격 뒤 되돌릴 때까지 베이스 백업이 세 번 모두 거부됐다 (보안 점검에서 발견).
+    - { who: "hostssl replication {{ repl_user }}", from: "{{ backup_host }}" }
+  notify: 접속 규칙 다시 읽기
+
+- name: 승격 스크립트 (대기 서버를 DB 서버로 올리고 DB 주소를 넘겨받음)
+  ansible.builtin.template:
+    src: pg-takeover.j2
+    dest: /usr/local/sbin/pg-takeover
+    mode: "0755"
+
+- name: 되돌리기 스크립트 (DB 주소를 내려놓고 PostgreSQL을 멈춤)
+  ansible.builtin.template:
+    src: pg-release.j2
+    dest: /usr/local/sbin/pg-release
+    mode: "0755"
+
+- name: PostgreSQL 실행, 부팅 시 자동 시작
+  ansible.builtin.service:
+    name: postgresql
+    state: started
+    enabled: true

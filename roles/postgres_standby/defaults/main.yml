@@ -1,0 +1,4 @@
+postgres_standby_conf_dir: "/etc/postgresql/{{ pg_version }}/main"
+# DB 서버에 어떻게 붙어 받을지
+postgres_standby_conninfo: >-
+  host={{ db_host }} port=5432 user={{ repl_user }} application_name={{ standby_name }} passfile=/var/lib/postgresql/.pgpass {{ db_tls }}

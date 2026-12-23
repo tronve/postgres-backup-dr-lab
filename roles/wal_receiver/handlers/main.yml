@@ -1,0 +1,5 @@
+- name: pg_receivewal 재시작
+  ansible.builtin.systemd:
+    name: pg-receivewal
+    state: restarted
+    daemon_reload: true

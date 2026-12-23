@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# DB 서버에서 베이스 백업을 받아 바로 암호화해 {{ backup_root }}/base/base-<시각>/base.tar.gz.age 로 저장한다.
+# 평문은 디스크에 쓰지 않는다. 옆에 두는 backup_label은 청소와 되돌리기가 읽는 시작 위치와 시각이고, 데이터는 들어 있지 않다.
+# 받는 동안은 숨김 폴더(.tmp-...)에 쓰고, 끝까지 성공했을 때만 base-... 로 이름을 바꾼다.
+# 그래서 base-* 폴더는 항상 완성된 백업이다. 청소와 복구는 이 이름만 보므로 만들다 만 백업을 집지 않는다.
+set -euo pipefail
+umask 077
+export PGSSLMODE=verify-full PGSSLROOTCERT={{ db_ca_file }}
+ROOT="{{ backup_root }}/base"
+NAME="base-$(date +%Y%m%d-%H%M%S)"
+TMP="$ROOT/.tmp-$NAME"
+started=$(date +%s)
+rm -rf "$ROOT"/.tmp-*
+mkdir "$TMP"
+# 한 줄기로 받으려면 백업하는 동안의 WAL도 같은 묶음에 넣어야 한다 (-X fetch)
+mkfifo "$TMP/copy"
+tar -xzOf "$TMP/copy" backup_label > "$TMP/backup_label" &
+label=$!
+{{ pg_bin }}/pg_basebackup -h {{ db_host }} -U {{ repl_user }} -D - \
+  -Ft -z -X fetch -c fast -l "$NAME" --no-password \
+  | tee "$TMP/copy" | age -R /etc/pg-backup/recipient.txt -o "$TMP/base.tar.gz.age"
+wait "$label"
+rm "$TMP/copy"
+grep -q '^START TIMELINE: ' "$TMP/backup_label"
+sync "$TMP/base.tar.gz.age"
+mv "$TMP" "$ROOT/$NAME"
+echo "$NAME 완료: $(du -sh "$ROOT/$NAME" | cut -f1), $(( $(date +%s) - started ))초"

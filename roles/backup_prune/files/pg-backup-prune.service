@@ -1,0 +1,7 @@
+[Unit]
+Description=Prune old PostgreSQL base backups and WAL
+
+[Service]
+Type=oneshot
+User=pgbackup
+ExecStart=/usr/local/bin/pg-backup-prune

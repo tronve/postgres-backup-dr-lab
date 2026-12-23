@@ -1,0 +1,5 @@
+- name: 앱 재시작
+  ansible.builtin.systemd:
+    name: drimflow
+    daemon_reload: true
+    state: restarted

@@ -1,0 +1,9 @@
+[Unit]
+Description=PostgreSQL base backup (pg_basebackup)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=pgbackup
+ExecStart=/usr/local/bin/pg-base-backup

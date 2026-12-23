@@ -1,0 +1,119 @@
+- name: 패키지 (rsync, 백업 암호화 도구 age, PostgreSQL)
+  ansible.builtin.import_role:
+    name: pgdg
+  vars:
+    pgdg_tools: [postgresql-common, rsync, age]
+    pgdg_postgres: "postgresql-{{ pg_version }}"
+
+- name: PostgreSQL 실행, 부팅 시 자동 시작
+  ansible.builtin.service:
+    name: postgresql
+    state: started
+    enabled: true
+
+- name: WAL 보관 폴더 (로컬)
+  ansible.builtin.file:
+    path: "{{ wal_archive_dir }}"
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: "0700"
+
+- name: postgres 계정의 SSH 키 만들기
+  ansible.builtin.user:
+    name: postgres
+    generate_ssh_key: true
+    ssh_key_type: ed25519
+    ssh_key_file: .ssh/id_ed25519
+  register: postgres_primary_user
+
+- name: 그 공개 키를 백업 서버의 pgbackup 계정에 등록
+  ansible.posix.authorized_key:
+    user: pgbackup
+    key: "{{ postgres_primary_user.ssh_public_key }}"
+    exclusive: true  # 사라진 옛 DB 서버의 키는 지운다
+  delegate_to: "{{ groups['backup'][0] }}"
+
+- name: 백업 서버의 지문 조회
+  ansible.builtin.command: "ssh-keyscan -t ed25519 {{ backup_host }}"
+  register: postgres_primary_backup_hostkey
+  changed_when: false
+
+- name: 백업 서버의 지문 등록
+  ansible.builtin.copy:
+    dest: /etc/ssh/ssh_known_hosts
+    mode: "0644"
+    content: "{{ postgres_primary_backup_hostkey.stdout }}\n"
+
+- name: WAL 아카이빙 설정 (방식 A, rsync로 백업 서버에 전송)
+  ansible.builtin.copy:
+    dest: "/etc/postgresql/{{ pg_version }}/main/conf.d/10-archive.conf"
+    owner: postgres
+    group: postgres
+    mode: "0644"
+    content: |
+      archive_mode = on
+      archive_command = 'rsync -a %p pgbackup@{{ backup_host }}:{{ backup_root }}/wal-push/%f'
+      archive_timeout = 300
+  notify: PostgreSQL 재시작
+
+- name: 다른 서버의 접속 받기 (방식 B)
+  ansible.builtin.copy:
+    dest: "/etc/postgresql/{{ pg_version }}/main/conf.d/20-network.conf"
+    owner: postgres
+    group: postgres
+    mode: "0644"
+    content: |
+      listen_addresses = '*'
+  notify: PostgreSQL 재시작
+
+- name: PostgreSQL이 접속을 받을 때까지 기다리기 (막 켜진 서버는 아직 시작 중일 수 있음)
+  ansible.builtin.command: "{{ pg_bin }}/pg_isready -q"
+  register: postgres_primary_ready
+  until: postgres_primary_ready.rc == 0
+  retries: 60
+  delay: 1
+  changed_when: false
+
+- name: 복제 전용 계정 만들기 (없을 때만)
+  ansible.builtin.command:
+    chdir: /tmp
+    argv:
+      - runuser
+      - -u
+      - postgres
+      - --
+      - psql
+      - -c
+      - >-
+        DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{{ repl_user }}')
+        THEN CREATE ROLE {{ repl_user }} LOGIN REPLICATION PASSWORD '{{ repl_password }}'; RAISE NOTICE 'created'; END IF; END $$
+  register: postgres_primary_repl_role
+  changed_when: "'created' in postgres_primary_repl_role.stderr"
+
+- name: 백업 서버의 복제 접속만 허용 (pg_hba.conf)
+  ansible.builtin.lineinfile:
+    path: "/etc/postgresql/{{ pg_version }}/main/pg_hba.conf"
+    line: "hostssl replication {{ repl_user }} {{ backup_host }}/32 scram-sha-256"
+  notify: 접속 규칙 다시 읽기
+
+- name: 대기 서버의 복제 접속 허용 (대기 서버가 있을 때만)
+  ansible.builtin.lineinfile:
+    path: "/etc/postgresql/{{ pg_version }}/main/pg_hba.conf"
+    line: "hostssl replication {{ repl_user }} {{ standby_host }}/32 scram-sha-256"
+  when: groups['standby'] | default([]) | length > 0
+  notify: 접속 규칙 다시 읽기
+
+- name: 슬롯이 붙잡는 WAL의 상한
+  ansible.builtin.copy:
+    dest: "/etc/postgresql/{{ pg_version }}/main/conf.d/30-slot.conf"
+    owner: postgres
+    group: postgres
+    mode: "0644"
+    content: |
+      max_slot_wal_keep_size = 2GB
+  notify: 접속 규칙 다시 읽기
+
+- name: DB 접속 암호화 (서버 인증서). 끝에서 위의 변경을 모두 적용함
+  ansible.builtin.import_role:
+    name: db_tls

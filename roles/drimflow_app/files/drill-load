@@ -101,11 +101,11 @@ report() {
 }
 
 latency() {
-  local count=${1:-200} i
+  local count=${1:-200}
   {
     echo "CREATE SCHEMA IF NOT EXISTS drill; CREATE TABLE IF NOT EXISTS drill.latency (id bigserial PRIMARY KEY, at timestamptz DEFAULT now());"
-    echo '\timing on'
-    for i in $(seq "$count"); do echo "INSERT INTO drill.latency DEFAULT VALUES;"; done
+    printf '%s\n' '\timing on'
+    for _ in $(seq "$count"); do echo "INSERT INTO drill.latency DEFAULT VALUES;"; done
   } | timeout 120 psql -Xq -v ON_ERROR_STOP=1 2>&1 | awk '/^Time: / { print $2 }' | sort -n | awk '
     { v[++n] = $1; s += $1 }
     END {
