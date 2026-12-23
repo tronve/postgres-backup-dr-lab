@@ -6,6 +6,9 @@ db_host: "{{ hostvars[groups['db'][0]].ansible_host }}"
 backup_host: "{{ hostvars[groups['backup'][0]].ansible_host }}"
 pg_bin: "/usr/lib/postgresql/{{ pg_version }}/bin"
 backup_keep: 3
+# DB에 접속하는 모든 서버는 암호화하고(TLS), 상대가 우리 CA가 서명한 DB 서버인지까지 확인한다. 인증서는 files/make-db-cert가 만든다.
+db_ca_file: /etc/ssl/lab-db-ca.crt
+db_tls: "sslmode=verify-full sslrootcert={{ db_ca_file }}"
 wal_slot: backup1_wal
 app_db_name: drimflow
 app_db_user: drimflow

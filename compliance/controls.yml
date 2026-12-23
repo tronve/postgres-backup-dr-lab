@@ -39,8 +39,8 @@ approved:
 
 # 비밀번호나 키가 들어 있는 파일 (서버 종류별). 2.5.4-a가 권한만 본다.
 secret_files:
-  db: [/var/lib/postgresql/.ssh/id_ed25519]
-  standby: [/var/lib/postgresql/.pgpass]
+  db: [/var/lib/postgresql/.ssh/id_ed25519, "/etc/postgresql/{{ pg_version }}/main/server.key"]
+  standby: [/var/lib/postgresql/.pgpass, "/etc/postgresql/{{ pg_version }}/main/server.key"]
   backup: [/home/pgbackup/.pgpass, /etc/pg-monitor.env]
   app: [/etc/drimflow.env]
   monitor: [/etc/default/prometheus-postgres-exporter, /etc/prometheus/alertmanager-discord-url, /etc/default/grafana-server]

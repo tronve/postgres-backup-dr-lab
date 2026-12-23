@@ -66,6 +66,8 @@
           - --no-password
       environment:
         PGPASSFILE: /home/pgbackup/.pgpass
+        PGSSLMODE: verify-full
+        PGSSLROOTCERT: "{{ db_ca_file }}"
       changed_when: false
 
     - name: pg_receivewal 시작

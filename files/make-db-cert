@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# DB 접속을 암호화할 때 쓰는 인증서를 Mac에서 만든다. tasks/db-tls.yml이 부른다.
+#   사용법: make-db-cert <폴더> <서버 이름> <IP,IP,...>
+#   처음 한 번 이 실습 전용 인증 기관(CA)을 만들고, 서버마다 그 CA가 서명한 인증서를 만든다.
+#   이미 있고, 30일 넘게 남았고, 주소가 같으면 아무것도 하지 않는다. 새로 만들었을 때만 "created"를 찍는다.
+# CA의 개인 키(ca.key)는 이 폴더 밖으로 나가지 않는다. 서버에는 그 서버의 키와 인증서만 간다.
+set -euo pipefail
+umask 077
+dir=$1 name=$2 ips=$3
+mkdir -p "$dir"
+cd "$dir"
+conf=$(mktemp)
+trap 'rm -f "$conf"' EXIT
+renew_before=$((30 * 86400))
+
+if [ ! -s ca.key ] || [ ! -s ca.crt ]; then
+  printf '[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n[dn]\nCN=postgres-dr-lab DB CA\n[ext]\nbasicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n' > "$conf"
+  openssl genrsa -out ca.key 3072 2>/dev/null
+  openssl req -x509 -new -sha256 -key ca.key -days 3650 -config "$conf" -out ca.crt
+  echo "created ca"
+fi
+
+if [ -s "$name.key" ] && [ -s "$name.crt" ] && [ "$(cat "$name.ips" 2>/dev/null)" = "$ips" ] \
+   && openssl x509 -in "$name.crt" -noout -checkend "$renew_before" >/dev/null \
+   && openssl verify -CAfile ca.crt "$name.crt" >/dev/null 2>&1; then
+  echo "ok $name"
+  exit 0
+fi
+
+san=$(echo "$ips" | tr ',' '\n' | sed 's/^/IP:/' | paste -sd, -)
+printf '[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=%s\n[ext]\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n' "$name" "$san" > "$conf"
+openssl genrsa -out "$name.key.new" 3072 2>/dev/null
+openssl req -new -sha256 -key "$name.key.new" -config "$conf" -out "$name.csr"
+openssl x509 -req -sha256 -in "$name.csr" -CA ca.crt -CAkey ca.key -set_serial "0x$(openssl rand -hex 15)" \
+  -days 825 -extfile "$conf" -extensions ext -out "$name.crt.new" 2>/dev/null
+mv "$name.key.new" "$name.key"
+mv "$name.crt.new" "$name.crt"
+echo "$ips" > "$name.ips"
+rm -f "$name.csr"
+echo "created $name"

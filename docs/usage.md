@@ -22,6 +22,8 @@
 | `files/authlog-watch` | mon1에서 모은 기록의 실패한 시도를 세어 지표로 내보냄. Prometheus가 이 횟수로 알림 |
 | `accounts.yml` | 새로 정하는 OS 비밀번호의 기준 (10자 이상, 2종류 이상). `site.yml`이 부름 |
 | `revoke-account.yml` | 계정 회수. 한 계정을 모든 서버와 DB에서 막고 `compliance/revocations/`에 기록을 남김 |
+| `files/make-db-cert`, `tasks/db-tls.yml`, `tasks/db-ca.yml` | DB 접속 암호화. Mac에서 인증서를 만들어 DB 서버에 두고, 접속하는 서버에는 확인용 CA 인증서를 둠 |
+| `db-tls-only.yml` | 암호화하지 않은 원격 DB 접속을 막음. 암호화하지 않은 접속이 남아 있으면 막지 않고 멈춤. `site.yml`이 부름 |
 | `patch.yml`, `tasks/cluster-health.yml` | 패치. 서버 한 대씩 전체가 정상인지 확인하고 업데이트하고 필요하면 재부팅. 기록은 `compliance/patches/` |
 | `docs/key-management.md`, `docs/recovery-objectives.md` | 비밀의 위치와 바꾸는 방법, 복구 목표 시간과 허용 손실 |
 | `audit.yml`, `compliance/` | ISMS-P 인증 기준 25개 항목을 직접 정한 확인 기준으로 자체 점검하고 보고서를 남김 ([설명](../compliance/README.md)) |
@@ -58,9 +60,10 @@
 13. 감시 서버: Prometheus, Alertmanager, postgres_exporter(Ubuntu 저장소), Grafana(Grafana 저장소), 알림 규칙, 대시보드
 14. DB 서버: 대기 서버의 복제 접속 허용 / 앱 서버: `psql`과 훈련용 부하 도구 `drill-load`, `drill-flow`
 15. 대기 서버: PostgreSQL 17, db1을 따라 쓰는 설정(슬롯 `db2_standby`), 승격 스크립트 `pg-takeover`(승격 뒤 DB 주소 .12를 넘겨받고 백업용 복제 슬롯을 만듦. 백업 서버가 저절로 이어서 받음)와 내려놓기 스크립트 `pg-release`
-16. 모든 서버: 비밀번호 기준 (`accounts.yml`)
-17. 모든 서버: 접속기록 (`logging.yml`. rsyslog로 mon1의 `/var/log/remote/<서버>/`에 모음)
-18. 모든 서버: 접근통제 (`access.yml`. SSH 설정, 10분 입력 없으면 끊기, 방화벽)
+16. DB 서버와 대기 서버: 암호화한 접속만 받기 (`db-tls-only.yml`)
+17. 모든 서버: 비밀번호 기준 (`accounts.yml`)
+18. 모든 서버: 접속기록 (`logging.yml`. rsyslog로 mon1의 `/var/log/remote/<서버>/`에 모음)
+19. 모든 서버: 접근통제 (`access.yml`. SSH 설정, 10분 입력 없으면 끊기, 방화벽)
 
 ## 사용법
 

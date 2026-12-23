@@ -61,6 +61,8 @@
           - --no-password
       environment:
         PGPASSFILE: /var/lib/postgresql/.pgpass
+        PGSSLMODE: verify-full
+        PGSSLROOTCERT: "{{ db_ca_file }}"
 
     - name: 대기 모드로 켜지게 표시 (standby.signal)
       ansible.builtin.file:

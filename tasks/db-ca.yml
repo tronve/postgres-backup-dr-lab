@@ -1,0 +1,6 @@
+# DB에 접속하는 서버가 "진짜 우리 DB 서버인지" 확인할 때 쓰는 CA 인증서. 비밀이 아니다.
+- name: DB 인증 기관(CA)의 인증서 두기
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/secrets/db-tls/ca.crt"
+    dest: "{{ db_ca_file }}"
+    mode: "0644"

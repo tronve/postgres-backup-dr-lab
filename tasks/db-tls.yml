@@ -1,0 +1,45 @@
+# DB 서버와 대기 서버에 인증서를 두고, PostgreSQL이 그 인증서로 접속을 암호화하게 한다. site.yml이 부른다.
+# 두 서버의 인증서에 모두 DB 주소(db_host)를 넣는다. 대기 서버가 승격해 그 주소를 넘겨받아도 접속하는 쪽의 확인이 통과한다.
+- name: 인증서 만들기 (Mac에서, 없거나 30일 안에 끝날 때만)
+  ansible.builtin.command:
+    argv:
+      - "{{ playbook_dir }}/files/make-db-cert"
+      - "{{ playbook_dir }}/secrets/db-tls"
+      - "{{ inventory_hostname }}"
+      - "{{ [db_host, ansible_host] | unique | join(',') }}"
+  delegate_to: localhost
+  become: false
+  throttle: 1
+  register: db_cert
+  changed_when: "'created' in db_cert.stdout"
+
+- name: 인증서와 개인 키를 서버에 두기 (postgres 계정만 읽음)
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/secrets/db-tls/{{ inventory_hostname }}.{{ item }}"
+    dest: "/etc/postgresql/{{ pg_version }}/main/server.{{ item }}"
+    owner: postgres
+    group: postgres
+    mode: "0600"
+  loop: [crt, key]
+  no_log: true
+  notify: 접속 규칙 다시 읽기
+
+- name: 그 인증서를 쓰도록 설정
+  ansible.builtin.copy:
+    dest: "/etc/postgresql/{{ pg_version }}/main/conf.d/70-tls.conf"
+    owner: postgres
+    group: postgres
+    mode: "0644"
+    content: |
+      ssl = on
+      ssl_cert_file = '/etc/postgresql/{{ pg_version }}/main/server.crt'
+      ssl_key_file = '/etc/postgresql/{{ pg_version }}/main/server.key'
+      ssl_min_protocol_version = 'TLSv1.2'
+  notify: 접속 규칙 다시 읽기
+
+# 바로 다음에 접속하는 서버들이 새 인증서를 확인하므로 여기서 적용을 끝낸다
+- name: 지금 적용
+  ansible.builtin.meta: flush_handlers
+
+- name: 접속하는 쪽이 확인할 CA 인증서 (이 서버도 다른 DB 서버에 접속하므로)
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/db-ca.yml"

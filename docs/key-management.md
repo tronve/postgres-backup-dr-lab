@@ -11,6 +11,8 @@
 | WAL 전송용 SSH 키 | db1이 backup1의 `pgbackup`으로 WAL 전송 | 없음 (db1에서 만들어짐) | db1 `/var/lib/postgresql/.ssh/id_ed25519` (600 postgres) |
 | 복제 계정 비밀번호 | backup1과 db2가 DB에 접속 | `group_vars/all/secret.yml`의 `repl_password` | backup1 `/home/pgbackup/.pgpass`, db2 `/var/lib/postgresql/.pgpass` (600) |
 | 앱 DB 계정 비밀번호 | 앱이 DB에 접속 | `secret.yml`의 `app_db_password` | app1 `/etc/drimflow.env` (600) |
+| DB 인증 기관(CA)의 개인 키 | DB 서버 인증서에 서명. 가진 사람은 가짜 DB 서버를 진짜로 보이게 할 수 있음 | `secrets/db-tls/ca.key` | 없음 (인증서 `ca.crt`만 모든 서버에, 비밀 아님) |
+| DB 서버 인증서의 개인 키 | DB 접속 암호화 | `secrets/db-tls/db1.key`, `db2.key` | db1, db2 `/etc/postgresql/17/main/server.key` (600 postgres) |
 | 감시 DB 계정 비밀번호 | mon1이 DB 지표 수집 | `secrets/monitor_db_password` | mon1 `/etc/default/prometheus-postgres-exporter` (600) |
 | Grafana 관리자 비밀번호 | 감시 화면 로그인 | `secrets/grafana_admin_password` | mon1 `/etc/default/grafana-server` (640) |
 | sudo 비밀번호 | Ansible이 서버에서 관리자 작업 | `secret.yml`의 `ansible_become_password` | 없음 (서버에는 해시만) |
@@ -42,6 +44,10 @@
 `site.yml`은 이미 있는 DB 계정의 비밀번호를 바꾸지 않습니다. 그래서 `secret.yml`만 고치면 서버의 사본만 바뀌어 접속이 거부됩니다. 반드시 1을 먼저 합니다.
 
 **감시 DB 계정.** `secrets/monitor_db_password`의 값을 바꾸고, 1과 같은 방법으로 `pgmon`에 같은 값을 넣은 뒤 `ansible-playbook site.yml --limit monitor`를 실행합니다.
+
+**DB 서버 인증서.** 825일 동안 유효하고, `site.yml`을 실행할 때 30일 안에 끝나는 것이 있으면 새로 만들어 넣습니다. 바로 바꾸려면 Mac에서 `secrets/db-tls/db1.crt`를 다른 이름으로 옮기고 `ansible-playbook site.yml --limit db`를 실행합니다(대기 서버는 `db2.crt`, `--limit standby`). DB는 설정만 다시 읽어 접속이 끊기지 않습니다. 끝나는 날은 `openssl x509 -enddate -noout -in secrets/db-tls/db1.crt`로 봅니다.
+
+**DB 인증 기관(CA).** 10년 동안 유효합니다. 바꾸면 접속하는 모든 서버가 새 CA를 알아야 하므로 `secrets/db-tls` 폴더를 다른 이름으로 옮기고 `ansible-playbook site.yml`을 전체 실행합니다. 서버마다 순서대로 바뀌는 몇 분 동안 새로 붙는 접속이 거부될 수 있습니다.
 
 **Grafana 관리자.** 설정의 값은 처음 켤 때만 쓰입니다. 화면의 프로필에서 바꾸고 `secrets/grafana_admin_password`에 같은 값을 적습니다.
 
