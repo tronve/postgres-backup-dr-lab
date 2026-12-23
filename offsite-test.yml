@@ -1,0 +1,221 @@
+# 다른 장소(AWS S3)의 사본만으로 DB가 되살아나는지 확인한다. 서비스는 건드리지 않는다.
+# 사용법: aws login --profile lab  뒤에  ansible-playbook offsite-test.yml
+#
+# S3에서 Mac으로 내려받아 지문을 확인하고, 대기 서버(db2)의 빈 폴더에 임시 PostgreSQL로 되살려 지금 DB(db1)와 비교한 뒤 지운다.
+# backup1에 있는 백업은 쓰지 않는다. 임시 PostgreSQL은 네트워크를 열지 않고, db2의 대기 서버는 그대로 돈다.
+# 기록은 drills/<시각>-offsite-restore.log 로 남는다.
+- name: Mac - S3에서 내려받기
+  hosts: localhost
+  gather_facts: false
+
+  tasks:
+    - name: 백업을 푸는 키가 Mac에 있는지 확인
+      ansible.builtin.assert:
+        that: lookup('ansible.builtin.file', backup_key_file, errors='ignore') is search('AGE-SECRET-KEY-')
+        fail_msg: "{{ backup_key_file }} 이 없어 백업을 풀 수 없다"
+        quiet: true
+
+    - name: 시작 시각
+      ansible.builtin.set_fact:
+        test_stamp: "{{ '%Y%m%d-%H%M%S' | strftime }}"
+        t0: "{{ '%s' | strftime | int }}"
+
+    - name: 지난번에 받은 것 지우기
+      ansible.builtin.file:
+        path: "{{ playbook_dir }}/.offsite"
+        state: absent
+
+    - name: 가장 최근 베이스 백업과 그 뒤의 WAL을 내려받고 지문 확인
+      ansible.builtin.command:
+        argv: [files/offsite-fetch, .offsite/copy]
+        chdir: "{{ playbook_dir }}"
+      register: fetch
+      changed_when: true
+
+    - name: 한 파일로 묶기 (암호화된 그대로)
+      ansible.builtin.command:
+        argv: [tar, -cf, .offsite/copy.tar, -C, .offsite/copy, base, wal-stream]
+        chdir: "{{ playbook_dir }}"
+      environment:
+        COPYFILE_DISABLE: "1"  # macOS의 tar가 ._ 로 시작하는 파일을 끼워 넣지 않게
+      changed_when: true
+
+- name: 대기 서버의 빈 폴더에 되살리기
+  hosts: standby
+  become: true
+  gather_facts: false
+  vars:
+    dir: /var/lib/postgresql/offsite-test
+    key: /run/pg-offsite-test/key  # /run은 메모리라 디스크에 남지 않는다
+    test_port: 5499
+    as_postgres: [runuser, -u, postgres, --]
+    count_sql: >-
+      SELECT coalesce(json_object_agg(t, n), '{}') FROM (SELECT format('%I.%I', schemaname, tablename) AS t,
+      (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', schemaname, tablename), false, true, '')))[1]::text::bigint AS n
+      FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY 1) s
+
+  tasks:
+    - name: 되살려서 비교
+      block:
+        - name: 지난번 시험이 남긴 임시 PostgreSQL이 있으면 멈추기
+          ansible.builtin.shell: "[ ! -f {{ dir }}/data/postmaster.pid ] || runuser -u postgres -- {{ pg_bin }}/pg_ctl -D {{ dir }}/data stop -m immediate"
+          args:
+            chdir: /tmp
+          changed_when: false
+          failed_when: false
+
+        - name: 빈 폴더
+          ansible.builtin.file:
+            path: "{{ item.path }}"
+            state: "{{ item.state }}"
+            owner: "{{ 'postgres' if item.state == 'directory' else omit }}"
+            group: "{{ 'postgres' if item.state == 'directory' else omit }}"
+            mode: "{{ '0700' if item.state == 'directory' else omit }}"
+          loop:
+            - { path: "{{ dir }}", state: absent }
+            - { path: "{{ dir }}", state: directory }
+            - { path: "{{ dir }}/data", state: directory }
+            - { path: "{{ dir }}/copy", state: directory }
+            - { path: "{{ key | dirname }}", state: directory }
+          loop_control:
+            label: "{{ item.path }} {{ item.state }}"
+
+        - name: 백업을 푸는 키를 잠깐 올리기 (끝나면 지움)
+          ansible.builtin.copy:
+            src: "{{ backup_key_file }}"
+            dest: "{{ key }}"
+            owner: postgres
+            group: postgres
+            mode: "0600"
+          vars:
+            ansible_remote_tmp: /dev/shm/.ansible-restore
+          no_log: true
+
+        - name: 내려받은 사본 옮기기
+          ansible.builtin.unarchive:
+            src: "{{ playbook_dir }}/.offsite/copy.tar"
+            dest: "{{ dir }}/copy"
+            owner: postgres
+            group: postgres
+
+        - name: WAL을 푸는 스크립트
+          ansible.builtin.copy:
+            src: files/pg-restore-wal
+            dest: "{{ dir }}/pg-restore-wal"
+            owner: postgres
+            group: postgres
+            mode: "0700"
+
+        - name: 임시 PostgreSQL 설정 (밖에서 접속할 수 없음)
+          ansible.builtin.copy:
+            dest: "{{ dir }}/{{ item.name }}"
+            owner: postgres
+            group: postgres
+            mode: "0600"
+            content: "{{ item.content }}"
+          loop:
+            - name: postgresql.conf
+              content: |
+                listen_addresses = ''
+                unix_socket_directories = '{{ dir }}'
+                port = {{ test_port }}
+                hba_file = '{{ dir }}/pg_hba.conf'
+                ident_file = '{{ dir }}/pg_ident.conf'
+                shared_buffers = 32MB
+                hot_standby = off
+                archive_mode = off
+                restore_command = '{{ dir }}/pg-restore-wal {{ dir }}/copy/wal-stream {{ key }} %f %p'
+            - { name: pg_hba.conf, content: "local all postgres peer\n" }
+            - { name: pg_ident.conf, content: "" }
+          loop_control:
+            label: "{{ item.name }}"
+
+        - name: 베이스 백업 풀기
+          ansible.builtin.shell:
+            executable: /bin/bash
+            chdir: /tmp
+            cmd: |
+              set -euo pipefail
+              runuser -u postgres -- bash -euo pipefail -c '
+                cd {{ dir }}/copy/base/base-*
+                age -d -i {{ key }} base.tar.gz.age | tar -xz -C {{ dir }}/data
+                if [ -f pg_wal.tar.gz.age ]; then age -d -i {{ key }} pg_wal.tar.gz.age | tar -xz -C {{ dir }}/data/pg_wal; fi
+                : > {{ dir }}/data/postgresql.auto.conf
+                rm -f {{ dir }}/data/standby.signal
+                touch {{ dir }}/data/recovery.signal'
+              basename {{ dir }}/copy/base/base-*
+          register: base
+          changed_when: true
+
+        - name: 임시 PostgreSQL을 켜고 WAL을 끝까지 재생
+          ansible.builtin.command:
+            chdir: /tmp
+            argv: "{{ as_postgres + [pg_bin + '/pg_ctl', '-D', dir + '/data', '-l', dir + '/log', '-o', '-c config_file=' + dir + '/postgresql.conf', '-w', '-t', '300', 'start'] }}"
+
+        # hot_standby를 껐으므로 재생이 끝나기 전에는 접속할 수 없다. 접속됐고 f면 끝까지 재생하고 쓰기까지 열린 것이다.
+        - name: 되살아났는지 확인
+          ansible.builtin.command:
+            chdir: /tmp
+            argv: "{{ as_postgres + ['psql', '-h', dir, '-p', test_port | string, '-XAtc', \"SELECT pg_is_in_recovery(), coalesce(to_char(pg_last_xact_replay_timestamp() AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI:SS'), '없음')\"] }}"
+          register: alive
+          until: alive.rc == 0 and alive.stdout.startswith('f|')
+          retries: 60
+          delay: 1
+          changed_when: false
+
+        - name: 되살린 DB의 테이블별 줄 수
+          ansible.builtin.command:
+            chdir: /tmp
+            argv: "{{ as_postgres + ['psql', '-h', dir, '-p', test_port | string, '-d', app_db_name, '-XAtc', count_sql] }}"
+          register: restored
+          changed_when: false
+
+        - name: 지금 DB의 테이블별 줄 수
+          ansible.builtin.command:
+            chdir: /tmp
+            argv: "{{ as_postgres + ['psql', '-d', app_db_name, '-XAtc', count_sql] }}"
+          delegate_to: "{{ groups['db'][0] }}"
+          register: live
+          changed_when: false
+
+      always:
+        - name: 임시 PostgreSQL 멈추기
+          ansible.builtin.command:
+            chdir: /tmp
+            argv: "{{ as_postgres + [pg_bin + '/pg_ctl', '-D', dir + '/data', 'stop', '-m', 'immediate'] }}"
+          failed_when: false
+          changed_when: true
+
+        - name: 키와 되살린 데이터 지우기
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop: ["{{ key | dirname }}", "{{ dir }}"]
+
+- name: 결과
+  hosts: localhost
+  gather_facts: false
+  vars:
+    result: "{{ hostvars[groups['standby'][0]] }}"
+
+  tasks:
+    - name: 기록 남기기
+      ansible.builtin.template:
+        src: templates/offsite-test.log.j2
+        dest: "{{ playbook_dir }}/drills/{{ test_stamp }}-offsite-restore.log"
+        mode: "0644"
+      vars:
+        restored: "{{ result.restored.stdout | from_json }}"
+        live: "{{ result.live.stdout | from_json }}"
+        t1: "{{ '%s' | strftime | int }}"
+        commit: "{{ lookup('ansible.builtin.pipe', 'git -C ' + (playbook_dir | quote) + ' rev-parse --short HEAD') }}"
+        dirty: "{{ lookup('ansible.builtin.pipe', 'git -C ' + (playbook_dir | quote) + ' status --porcelain --untracked-files=no') | length > 0 }}"
+
+    - name: 내려받은 사본 지우기
+      ansible.builtin.file:
+        path: "{{ playbook_dir }}/.offsite"
+        state: absent
+
+    - name: 요약
+      ansible.builtin.debug:
+        msg: "{{ lookup('ansible.builtin.file', playbook_dir + '/drills/' + test_stamp + '-offsite-restore.log').splitlines() }}"

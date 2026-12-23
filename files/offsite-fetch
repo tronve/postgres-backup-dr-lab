@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Mac에서 돈다. S3에 있는 사본에서 가장 최근 베이스 백업과 그 뒤의 WAL을 내려받고, 목록의 지문(SHA-256)과 맞는지 확인한다.
+# backup1을 쓰지 않으므로, 이 Mac의 서버를 모두 잃은 상황에서도 (다른 Mac에서도) 쓸 수 있다. 파일은 암호화된 그대로다.
+# 먼저 할 것: aws login --profile lab
+# 사용법: files/offsite-fetch <받을 폴더> [저장소 이름]    (저장소 이름을 생략하면 secrets/offsite.json에서 읽음)
+set -euo pipefail
+PROFILE=lab   # 팀 계정의 키가 환경 변수에 있어도 섞이지 않게 항상 이름을 적어 부른다
+DEST=$1
+BUCKET=${2:-$(python3 -c 'import json; print(json.load(open("secrets/offsite.json"))["bucket"])')}
+umask 077
+mkdir -p "$DEST"
+
+aws s3 cp --profile "$PROFILE" --only-show-errors "s3://$BUCKET/manifest.txt" "$DEST/manifest.txt"
+base=$(sed -n 's|^[0-9a-f]*  base/\(base-[0-9-]*\)/base\.tar\.gz\.age$|\1|p' "$DEST/manifest.txt" | sort | tail -n 1)
+[ -n "$base" ] || { echo "목록에 베이스 백업이 없습니다" >&2; exit 1; }
+aws s3 cp --profile "$PROFILE" --only-show-errors "s3://$BUCKET/base/$base/backup_label" "$DEST/base/$base/backup_label"
+start=$(sed -n 's/^START WAL LOCATION.*(file \([0-9A-F]*\))$/\1/p' "$DEST/base/$base/backup_label")
+[ -n "$start" ] || { echo "$base 의 시작 위치를 읽지 못했습니다" >&2; exit 1; }
+
+# 필요한 것만 고른다: 그 베이스 백업, 시작 위치부터의 WAL, 갈래(타임라인) 기록
+awk -v base="base/$base/" -v start="$start" '
+  /^#/ { next }
+  index($2, base) == 1 { print; next }
+  $2 ~ /^wal-stream\// { n = substr($2, 12); if (n ~ /^[0-9A-F]+\.history/ || substr(n, 1, 24) >= start) print }
+' "$DEST/manifest.txt" > "$DEST/wanted.txt"
+
+pick=()
+while read -r _ name; do pick+=(--include "$name"); done < "$DEST/wanted.txt"
+aws s3 cp --profile "$PROFILE" --only-show-errors --recursive "s3://$BUCKET/" "$DEST" --exclude '*' "${pick[@]}"
+
+(cd "$DEST" && shasum -a 256 -c wanted.txt > check.log 2>&1) || {
+  echo "지문이 다르거나 빠진 파일이 있습니다:" >&2
+  grep -v ': OK$' "$DEST/check.log" | head -5 >&2
+  exit 1
+}
+echo "$base, 파일 $(wc -l < "$DEST/wanted.txt" | tr -d ' ')개, 지문 모두 일치, 목록 시각 $(sed -n '1s/^# [0-9]* //p' "$DEST/manifest.txt")"

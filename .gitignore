@@ -6,3 +6,7 @@ files/*.jar
 .drill-result
 secrets/
 .cve/
+.offsite/
+offsite/.terraform/
+*.tfstate
+*.tfstate.*

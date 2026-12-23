@@ -14,6 +14,7 @@
 | DB 인증 기관(CA)의 개인 키 | DB 서버 인증서에 서명. 가진 사람은 가짜 DB 서버를 진짜로 보이게 할 수 있음 | `secrets/db-tls/ca.key` | 없음 (인증서 `ca.crt`만 모든 서버에, 비밀 아님) |
 | DB 서버 인증서의 개인 키 | DB 접속 암호화 | `secrets/db-tls/db1.key`, `db2.key` | db1, db2 `/etc/postgresql/17/main/server.key` (600 postgres) |
 | 백업을 푸는 개인 키 | 암호화한 베이스 백업과 WAL을 풀 때. **잃으면 백업을 풀 방법이 없음** | `secrets/backup-age.key`와 따로 보관한 사본 | 평소에는 없음. backup1에는 암호화만 할 수 있는 공개 키만 있고(`/etc/pg-backup/recipient.txt`, 비밀 아님), 복구하는 동안만 db1의 메모리(`/run/pg-restore/key`)에 있다가 지워짐 |
+| S3 올리기 전용 액세스 키 | backup1이 암호화한 백업을 AWS S3에 올림. 올리기만 할 수 있고 목록 보기, 내려받기, 지우기는 할 수 없음 | `secrets/offsite.json` | backup1 `/etc/pg-backup/offsite.json` (600 pgbackup) |
 | 감시 DB 계정 비밀번호 | mon1이 DB 지표 수집 | `secrets/monitor_db_password` | mon1 `/etc/default/prometheus-postgres-exporter` (600) |
 | Grafana 관리자 비밀번호 | 감시 화면 로그인 | `secrets/grafana_admin_password` | mon1 `/etc/default/grafana-server` (640) |
 | sudo 비밀번호 | Ansible이 서버에서 관리자 작업 | `secret.yml`의 `ansible_become_password` | 없음 (서버에는 해시만) |
@@ -52,6 +53,8 @@
 
 **백업 키.** `./files/make-backup-key secrets/backup-age.key --rotate`로 새 키를 덧붙이고 `ansible-playbook site.yml --limit backup`을 실행합니다. 그 뒤의 백업은 새 키로 암호화됩니다. 옛 키는 같은 파일에 남겨 두어야 옛 백업을 풀 수 있고, 복구는 두 키를 모두 써 봅니다. 개인 키가 노출돼서 바꾼 경우에는 옛 키로 암호화한 백업도 노출된 것으로 보고, 새 베이스 백업을 받은 뒤 옛 백업을 지웁니다. 바꾼 뒤에는 사본도 새로 보관합니다.
 
+**S3 올리기 전용 키.** `aws login --profile lab`으로 로그인한 뒤 `./files/make-offsite-key --rotate`를 실행하고 `ansible-playbook site.yml --limit backup`으로 새 키를 넣습니다. `ansible-playbook audit.yml`의 2.9.3-e가 통과하면, 스크립트가 알려 준 명령으로 옛 키를 지웁니다. 키가 노출됐다면 순서를 바꿔 옛 키부터 지웁니다. 누가 사본을 덮어썼어도 옛 버전이 30일 동안 남아 있습니다.
+
 **Grafana 관리자.** 설정의 값은 처음 켤 때만 쓰입니다. 화면의 프로필에서 바꾸고 `secrets/grafana_admin_password`에 같은 값을 적습니다.
 
 **관리용 SSH 키.** 새 키를 만들어 모든 서버에 넣고, 새 키로 들어가지는지 확인한 다음에 옛 키를 뺍니다. 순서를 바꾸면 들어갈 수 없게 됩니다.
@@ -70,4 +73,5 @@
 ## 남은 약점
 
 - 원본이 Mac 한 대에 평문 파일로 있습니다. 디스크 암호화(FileVault)와 Mac 로그인에 기대고 있고, Ansible Vault나 비밀 관리 서비스는 쓰지 않습니다.
+- AWS 관리 권한은 키를 만들어 두지 않고 필요할 때 `aws login`으로 로그인해 씁니다. 저장소 이름(`secrets/offsite.json`)과 AWS 계정에 로그인할 방법도 Mac 밖에 있어야 사본을 내려받을 수 있습니다.
 - Mac을 잃어버리면 원본도 함께 사라집니다. 백업을 푸는 키는 다시 만들 수 없으므로 비밀번호 관리 앱처럼 Mac 밖의 안전한 곳에 사본을 둡니다. DB 비밀번호는 서버에서 다시 정할 수 있지만 관리용 SSH 키가 없으면 VM 창에서 직접 로그인해야 합니다.

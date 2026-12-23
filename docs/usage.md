@@ -25,6 +25,10 @@
 | `files/make-db-cert`, `tasks/db-tls.yml`, `tasks/db-ca.yml` | DB 접속 암호화. Mac에서 인증서를 만들어 DB 서버에 두고, 접속하는 서버에는 확인용 CA 인증서를 둠 |
 | `db-tls-only.yml` | 암호화하지 않은 원격 DB 접속을 막음. 암호화하지 않은 접속이 남아 있으면 막지 않고 멈춤. `site.yml`이 부름 |
 | `files/make-backup-key`, `files/pg-backup-encrypt` | 백업 암호화(age, Mac에 `brew install age` 필요). 키는 Mac에서 만들고 backup1에는 공개 키만 둠. 베이스 백업은 받으면서 바로, WAL은 다 받은 파일을 1분마다 압축하고 암호화 |
+| `offsite/main.tf` | 다른 장소의 사본을 둘 AWS S3 저장소와 올리기 전용 계정 (Terraform) |
+| `files/make-offsite-key` | 올리기 전용 계정의 액세스 키를 만들어 `secrets/offsite.json`에 저장 |
+| `files/pg-offsite-sync` | 백업 서버에서 1분마다 암호화한 백업과 WAL을 S3에 올림. 지금 유효한 파일의 목록과 지문을 `manifest.txt`로 함께 올림 |
+| `files/offsite-fetch`, `offsite-test.yml` | S3의 사본을 내려받아 지문을 확인하고, db2의 빈 폴더에 임시로 되살려 지금 DB와 비교 |
 | `patch.yml`, `tasks/cluster-health.yml` | 패치. 서버 한 대씩 전체가 정상인지 확인하고 업데이트하고 필요하면 재부팅. 기록은 `compliance/patches/` |
 | `cve-scan.yml`, `files/cve-report` | 설치된 Ubuntu 패키지를 공개된 취약점(CVE) 자료와 비교. 서버에서는 패키지 목록만 읽어 오고 비교는 Mac에서 grype로 함. 결과는 `compliance/reports/cve-<시각>.md` |
 | `docs/key-management.md`, `docs/recovery-objectives.md` | 비밀의 위치와 바꾸는 방법, 복구 목표 시간과 허용 손실 |
@@ -54,7 +58,7 @@
 4. DB 서버: PostgreSQL 17, 방식 A(rsync 아카이빙), 방식 B용 접속 허용과 복제 계정
 5. 백업 서버: 복제 슬롯과 `pg_receivewal` 서비스 (방식 B)
 6. 백업 서버: 암호화한 베이스 백업 스크립트와 매일 03:00 타이머, 받은 WAL을 암호화하는 1분 타이머
-7. 백업 서버: 청소 스크립트와 매일 03:30 타이머 (최근 3개 보관, 그보다 앞선 WAL 삭제)
+7. 백업 서버: 다른 장소(S3)에 올리는 스크립트와 1분 타이머 (`secrets/offsite.json`이 있을 때만) / 청소 스크립트와 매일 03:30 타이머 (최근 3개 보관, 그보다 앞선 WAL 삭제)
 8. 백업 서버: 점검 스크립트 `pg-monitor`와 30초 타이머, 알림 설정, 점검 결과 지표
 9. DB 서버: 복제 슬롯이 붙잡는 WAL 상한 2GB
 10. DB 서버: 앱 전용 DB와 계정, 앱 서버에서의 접속만 허용
@@ -114,6 +118,19 @@ ansible-playbook patch.yml
 ```bash
 ansible-playbook cve-scan.yml
 ```
+
+백업 사본을 다른 장소(AWS S3)에도 두려면 Mac에 AWS CLI(2.32 이상)와 Terraform이 필요합니다. `secrets/offsite.json`이 없으면 이 기능은 꺼져 있고 나머지는 그대로 동작합니다:
+
+```bash
+aws login --profile lab                       # 브라우저로 로그인 (몇 시간 뒤 저절로 끝남)
+terraform -chdir=offsite init
+terraform -chdir=offsite apply                # 저장소와 올리기 전용 계정 만들기
+./files/make-offsite-key                      # 액세스 키를 secrets/offsite.json에 저장
+ansible-playbook site.yml --limit backup      # backup1이 1분마다 올리기 시작
+ansible-playbook offsite-test.yml             # S3의 사본만으로 되살아나는지 확인 (서비스는 건드리지 않음)
+```
+
+S3의 사본은 올린 지 90일이 지나면 지워지고, 아직 쓰는 파일은 30일마다 다시 올라갑니다. 서버를 90일 넘게 꺼 두면 S3의 사본은 비게 되고, 다시 켜면 새로 올라갑니다.
 
 데이터 복구만 따로 실행:
 

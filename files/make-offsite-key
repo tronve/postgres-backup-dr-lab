@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Mac에서 돈다. 올리기 전용 계정의 액세스 키를 만들어 secrets/offsite.json에 저장한다. 값은 화면에 찍지 않는다.
+#   files/make-offsite-key             처음 한 번 (이미 있으면 아무것도 하지 않음)
+#   files/make-offsite-key --rotate    새 키를 만들어 바꿔 넣는다. 옛 키를 지우는 명령을 알려 준다
+# 먼저 할 것: aws login --profile lab, offsite 폴더에서 terraform apply
+set -euo pipefail
+cd "$(dirname "$0")/.."
+PROFILE=lab   # 팀 계정의 키가 환경 변수에 있어도 섞이지 않게 항상 이름을 적어 부른다
+FILE=secrets/offsite.json
+umask 077
+
+if [ -s "$FILE" ] && [ "${1:-}" != --rotate ]; then
+  echo "$FILE 이 이미 있습니다. 새 키로 바꾸려면 --rotate 를 붙이세요"
+  exit 0
+fi
+out() { terraform -chdir=offsite output -raw "$1"; }
+bucket=$(out bucket)
+region=$(out region)
+user=$(out uploader)
+old=""
+if [ -s "$FILE" ]; then old=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["access_key_id"])' "$FILE"); fi
+
+mkdir -p secrets
+aws iam create-access-key --profile "$PROFILE" --user-name "$user" --output json | python3 -c '
+import json, os, sys
+file, bucket, region = sys.argv[1:]
+key = json.load(sys.stdin)["AccessKey"]
+with open(file + ".new", "w") as f:
+    json.dump({"bucket": bucket, "region": region, "access_key_id": key["AccessKeyId"],
+               "secret_access_key": key["SecretAccessKey"]}, f, indent=2)
+os.replace(file + ".new", file)' "$FILE" "$bucket" "$region"
+echo "$FILE 에 저장했습니다 (Git에 올라가지 않음)"
+if [ -n "$old" ]; then
+  echo "다음 순서: ansible-playbook site.yml --limit backup 으로 새 키를 넣고, 사본이 올라가는 것을 확인한 뒤 옛 키를 지우세요"
+  echo "  aws iam delete-access-key --profile $PROFILE --user-name $user --access-key-id $old"
+fi

@@ -41,7 +41,7 @@ approved:
 secret_files:
   db: [/var/lib/postgresql/.ssh/id_ed25519, "/etc/postgresql/{{ pg_version }}/main/server.key"]
   standby: [/var/lib/postgresql/.pgpass, "/etc/postgresql/{{ pg_version }}/main/server.key"]
-  backup: [/home/pgbackup/.pgpass, /etc/pg-monitor.env]
+  backup: "{{ ['/home/pgbackup/.pgpass', '/etc/pg-monitor.env'] + (['/etc/pg-backup/offsite.json'] if offsite_key_file is exists else []) }}"
   app: [/etc/drimflow.env]
   monitor: [/etc/default/prometheus-postgres-exporter, /etc/prometheus/alertmanager-discord-url, /etc/default/grafana-server]
 
@@ -462,11 +462,17 @@ audit_checks:
   - id: 2.9.3-e
     control: "2.9.3"
     title: 백업 사본이 다른 장소에도 있다
-    where: [local]
+    where: [backup]
+    # 가장 최근 베이스 백업이 S3에 올라갔고, 올리는 일이 지금도 이어지고 있어야 통과다. 올렸다는 근거는 S3가 저장했다고 답한 기록이다
     cmd: |
-      target="{{ offsite_backup_target | default('') }}"
-      echo "다른 장소의 사본: ${target:-없음 (백업 서버와 DB 서버가 같은 Mac 안의 VM)}"
-      [ -n "$target" ]
+      cd {{ backup_root }}/.offsite 2>/dev/null || { echo "다른 장소의 사본 없음 (백업 서버와 DB 서버가 같은 Mac 안의 VM)"; exit 1; }
+      last=$(ls -1d {{ backup_root }}/base/base-* 2>/dev/null | sort | tail -1 | xargs basename)
+      ok=$(cat last-ok 2>/dev/null) || { echo "S3에 올린 기록 없음"; exit 1; }
+      age=$(( ($(date +%s) - ok) / 60 ))
+      n=$(python3 -c 'import json; print(len(json.load(open("uploaded.json"))["files"]))') || exit 2
+      up=$(grep -c "\"base/$last/base.tar.gz.age\"" uploaded.json)
+      echo "S3에 유효한 파일 ${n}개, 마지막으로 올린 지 ${age}분, 가장 최근 베이스 백업 $last $([ "$up" -gt 0 ] && echo 올라감 || echo '아직 안 올라감')"
+      [ "$age" -le {{ offsite_max_age_min }} ] && [ "$up" -gt 0 ]
 
   - id: 2.9.4-a
     control: "2.9.4"

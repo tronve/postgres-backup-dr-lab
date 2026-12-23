@@ -6,6 +6,7 @@
 #   receiver  WAL 수신 서비스가 켜져 있는가, 되풀이해 죽지는 않는가
 #   wal       DB가 쓴 WAL을 백업 서버가 실제로 받았는가 (DB에 직접 물어 비교)
 #   backup    마지막으로 완성된 베이스 백업이 너무 오래되지 않았는가
+#   offsite   다른 장소(S3)에 올리기가 멈추지 않았는가 (마지막으로 성공한 시각)
 #   clock     시계가 맞는가 (chrony가 말하는 상태와, 바깥 시계와 직접 비교한 값을 둘 다 본다)
 #   disk      백업 디스크가 차지 않았는가
 #   watcher   감시 서버(mon1)의 Prometheus와 Alertmanager가 살아 있는가 (서로 지켜보기)
@@ -38,6 +39,7 @@ DISK_MAX_PERCENT=${DISK_MAX_PERCENT:-85}
 DAILY_SUMMARY_HOUR=${DAILY_SUMMARY_HOUR-9}
 ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
 MONITOR_HOST=${MONITOR_HOST:-}
+OFFSITE_MAX_AGE_MIN=${OFFSITE_MAX_AGE_MIN:-}
 
 HOST=$(hostname -s)
 now=$(date +%s)
@@ -174,6 +176,24 @@ check_backup() {
   fi
 }
 
+# 다른 장소에 올리는 pg-offsite-sync는 바뀐 것이 없어도 15분마다 목록을 올리고, 성공한 시각을 적어 둔다.
+check_offsite() {
+  local last age
+  local FAIL_AFTER=6   # 꺼 두었던 서버를 켜면 첫 올리기(1분 뒤)까지는 오래된 것으로 보이므로 3분 이어질 때만 알린다
+  [ -n "$OFFSITE_MAX_AGE_MIN" ] || return 0   # 다른 장소를 쓰지 않는 구성
+  last=$(cat "$BACKUP_ROOT/.offsite/last-ok" 2>/dev/null)
+  if [ -z "$last" ]; then
+    report offsite "다른 장소의 사본" 1 "S3에 한 번도 올리지 못함 (journalctl -u pg-offsite-sync)"
+    return
+  fi
+  age=$(( (now - last) / 60 ))
+  if [ "$age" -gt "$OFFSITE_MAX_AGE_MIN" ]; then
+    report offsite "다른 장소의 사본" 1 "S3에 마지막으로 올린 지 ${age}분 지남 (기준 ${OFFSITE_MAX_AGE_MIN}분, journalctl -u pg-offsite-sync)"
+  else
+    report offsite "다른 장소의 사본" 0 "S3에 ${age}분 전에 올림"
+  fi
+}
+
 # 바깥 서버가 응답에 실어 주는 시각(HTTP Date)과 우리 시계의 차이(초). 음수면 우리 시계가 늦다.
 # chrony는 VM이 멈췄다 깨어난 직후처럼 아직 재 보지 못한 동안에는 "정상"이라고 답하므로 직접 비교한다.
 # 바깥에 5분에 한 번만 묻고 그 사이에는 지난 값을 쓴다. 어긋나 있을 때는 매번 다시 묻는다.
@@ -269,6 +289,7 @@ check_db
 check_receiver
 check_wal
 check_backup
+check_offsite
 check_clock
 check_disk
 check_watcher

@@ -614,6 +614,75 @@
         enabled: true
         daemon_reload: true
 
+- name: 백업 서버 - 다른 장소(AWS S3)에 사본 올리기
+  hosts: backup
+  become: true
+  vars:
+    offsite_conf: "{{ lookup('ansible.builtin.file', offsite_key_file, errors='ignore') | default('', true) }}"
+
+  tasks:
+    - name: 다른 장소에 올릴 준비가 됐을 때만 (secrets/offsite.json이 있을 때)
+      when: offsite_conf | length > 0
+      block:
+        - name: 올리는 스크립트
+          ansible.builtin.copy:
+            src: files/pg-offsite-sync
+            dest: /usr/local/bin/pg-offsite-sync
+            mode: "0755"
+
+        - name: 저장소 이름과 올리기 전용 키 (pgbackup 계정만 읽음)
+          ansible.builtin.copy:
+            content: "{{ offsite_conf }}\n"
+            dest: /etc/pg-backup/offsite.json
+            owner: pgbackup
+            group: pgbackup
+            mode: "0600"
+          no_log: true
+
+        - name: 올리기 작업 정의
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/pg-offsite-sync.service
+            mode: "0644"
+            content: |
+              [Unit]
+              Description=Copy encrypted PostgreSQL backups to S3
+              After=network-online.target pg-backup-encrypt.service
+              Wants=network-online.target
+
+              [Service]
+              Type=oneshot
+              User=pgbackup
+              ExecStart=/usr/local/bin/pg-offsite-sync {{ backup_root }} /etc/pg-backup/offsite.json
+
+        - name: 올리기 타이머 정의 (1분마다)
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/pg-offsite-sync.timer
+            mode: "0644"
+            content: |
+              [Unit]
+              Description=Copy encrypted PostgreSQL backups to S3 every minute
+
+              [Timer]
+              OnBootSec=60
+              OnUnitActiveSec=60
+              AccuracySec=5
+
+              [Install]
+              WantedBy=timers.target
+
+        - name: 지금 한 번 올리기 (처음에는 보관 중인 백업을 모두 올리느라 몇 분 걸릴 수 있음)
+          ansible.builtin.systemd:
+            name: pg-offsite-sync.service
+            state: started
+            daemon_reload: true
+          changed_when: false
+
+        - name: 올리기 타이머 켜기
+          ansible.builtin.systemd:
+            name: pg-offsite-sync.timer
+            state: started
+            enabled: true
+
 - name: 백업 서버 - 감시와 알림
   hosts: backup
   become: true
@@ -657,6 +726,7 @@
           DISK_MAX_PERCENT={{ monitor_disk_max_percent }}
           ALERT_WEBHOOK_URL='{{ alert_webhook_url | default("") }}'
           MONITOR_HOST={{ monitor_host }}
+          OFFSITE_MAX_AGE_MIN={{ offsite_max_age_min if offsite_key_file is exists else '' }}
       no_log: true  # 알림 주소가 화면에 찍히지 않게
 
     - name: 점검 작업 정의 (무엇을)

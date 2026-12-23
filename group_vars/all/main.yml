@@ -8,6 +8,9 @@ pg_bin: "/usr/lib/postgresql/{{ pg_version }}/bin"
 backup_keep: 3
 # 백업을 푸는 개인 키. Mac에만 두고, 복구할 때만 DB 서버의 메모리에 잠깐 올린다. 이 파일을 잃으면 백업을 풀 수 없다.
 backup_key_file: "{{ playbook_dir }}/secrets/backup-age.key"
+# 백업 사본을 둘 다른 장소 (AWS S3). 저장소는 offsite/main.tf로, 올리기 전용 키는 files/make-offsite-key로 만든다. 이 파일이 없으면 사본을 만들지 않는다.
+offsite_key_file: "{{ playbook_dir }}/secrets/offsite.json"
+offsite_max_age_min: 30            # 이보다 오래 올리지 못하면 알림 (평소에는 바뀐 것이 없어도 15분마다 확인)
 # DB에 접속하는 모든 서버는 암호화하고(TLS), 상대가 우리 CA가 서명한 DB 서버인지까지 확인한다. 인증서는 files/make-db-cert가 만든다.
 db_ca_file: /etc/ssl/lab-db-ca.crt
 db_tls: "sslmode=verify-full sslrootcert={{ db_ca_file }}"

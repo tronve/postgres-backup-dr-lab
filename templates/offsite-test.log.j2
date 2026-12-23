@@ -1,0 +1,17 @@
+다른 장소(S3)의 사본으로 복구 확인, 시작 {{ test_stamp }}
+절차 버전 {{ commit }}{{ ' (커밋 안 된 수정 있음)' if dirty else '' }}
+내려받은 사본: {{ fetch.stdout }}
+되살린 DB에 마지막으로 재생된 저장 시각: {{ result.alive.stdout.split('|')[1] }}
+걸린 시간: {{ t1 | int - t0 | int }}초 (내려받기부터 비교까지)
+{% set names = (live.keys() | list + restored.keys() | list) | unique | sort %}
+{% set ns = namespace(diff=[]) %}
+{% for t in names if live.get(t) != restored.get(t) %}{% set ns.diff = ns.diff + [t ~ ' ' ~ restored.get(t, '없음') ~ ' / ' ~ live.get(t, '없음')] %}{% endfor %}
+테이블 {{ names | length }}개 중 줄 수가 같은 것 {{ names | length - ns.diff | length }}개 (줄 수 합계: 되살린 DB {{ restored.values() | sum }}, 지금 DB {{ live.values() | sum }})
+{% for d in ns.diff %}
+다름 (되살린 DB / 지금 DB): {{ d }}
+{% endfor %}
+{% if ns.diff %}
+되살아남: 아직 S3에 올라가지 않은 최근 몇 분의 쓰기만큼 차이가 날 수 있음
+{% else %}
+되살아남: 모든 테이블의 줄 수가 지금 DB와 같음
+{% endif %}

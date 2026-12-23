@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""백업 서버의 pgbackup 계정으로 1분마다 돈다 (pg-offsite-sync.timer).
+암호화를 마친 백업을 다른 장소(AWS S3)에 올린다. 올리는 것은 두 가지뿐이다.
+  - 암호화한 파일 (*.age): 베이스 백업과 다 받은 WAL
+  - backup_label: 복구할 때 읽는 백업의 시작 위치. 데이터는 들어 있지 않다
+암호화하지 않은 파일(지금 받고 있는 .partial 등)은 올리지 않는다.
+
+이 서버의 키로는 올리기만 할 수 있고 목록 보기, 내려받기, 지우기는 할 수 없다. 그래서 무엇을 올렸는지는 여기(.offsite/)에 적어 둔다.
+지우지 못하므로, 지금 유효한 파일의 목록과 지문(SHA-256)을 manifest.txt로 함께 올린다. 복구는 이 목록에 있는 것만 쓴다.
+승격 훈련 뒤 되돌리면서 버린 백업(discarded/)이 S3에 남아 있어도, 목록에 없으므로 섞이지 않는다.
+
+사용법: pg-offsite-sync <보관 폴더> <설정 파일>
+"""
+import datetime
+import fcntl
+import glob
+import hashlib
+import hmac
+import http.client
+import json
+import os
+import re
+import sys
+import time
+import urllib.parse
+
+REFRESH_SEC = 30 * 86400   # 아직 쓰는 파일은 30일마다 다시 올린다. S3는 올린 지 90일이 지난 파일을 지운다 (offsite/main.tf)
+MANIFEST_SEC = 15 * 60     # 바뀐 것이 없어도 15분마다 목록을 올려, 올리는 길이 살아 있는지 확인한다
+MAX_PUT = 5 * 1024 ** 3    # 한 번에 올릴 수 있는 크기의 상한 (S3의 제한)
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def put(conf, key, body, size, sha):
+    """S3에 파일 하나를 올린다 (서명 방식 AWS Signature Version 4). 지문이 다르면 S3가 거부하므로 도중에 깨진 파일은 저장되지 않는다."""
+    base = conf.get("endpoint") or f"https://{conf['bucket']}.s3.{conf['region']}.amazonaws.com"
+    url = urllib.parse.urlsplit(base)
+    path = urllib.parse.quote(f"{url.path}/{key}")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    stamp, day = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
+    scope = f"{day}/{conf['region']}/s3/aws4_request"
+    signed = "host;x-amz-content-sha256;x-amz-date"
+    canonical = f"PUT\n{path}\n\nhost:{url.netloc}\nx-amz-content-sha256:{sha}\nx-amz-date:{stamp}\n\n{signed}\n{sha}"
+    to_sign = f"AWS4-HMAC-SHA256\n{stamp}\n{scope}\n{hashlib.sha256(canonical.encode()).hexdigest()}"
+    k = ("AWS4" + conf["secret_access_key"]).encode()
+    for part in (day, conf["region"], "s3", "aws4_request"):
+        k = hmac.new(k, part.encode(), hashlib.sha256).digest()
+    signature = hmac.new(k, to_sign.encode(), hashlib.sha256).hexdigest()
+    connect = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+    conn = connect(url.netloc, timeout=30)
+    try:
+        conn.request("PUT", path, body=body, headers={
+            "Content-Length": str(size),
+            "x-amz-content-sha256": sha,
+            "x-amz-date": stamp,
+            "Authorization": f"AWS4-HMAC-SHA256 Credential={conf['access_key_id']}/{scope}, SignedHeaders={signed}, Signature={signature}",
+        })
+        res = conn.getresponse()
+        answer = res.read().decode(errors="replace")
+        if res.status != 200:
+            code = re.search(r"<Code>(\w+)</Code>", answer)
+            raise RuntimeError(f"S3가 거부함: {res.status} {code.group(1) if code else ''} ({key})")
+    finally:
+        conn.close()
+
+
+def write(path, text):
+    with open(path + ".new", "w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(path + ".new", path)
+
+
+def main():
+    root, conf_file = sys.argv[1:]
+    os.umask(0o077)
+    with open(conf_file) as f:
+        conf = json.load(f)
+    here = os.path.join(root, ".offsite")
+    os.makedirs(here, exist_ok=True)
+    lock = open(os.path.join(here, "lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return
+    state_file = os.path.join(here, "uploaded.json")
+    try:
+        with open(state_file) as f:
+            state = json.load(f)
+    except FileNotFoundError:
+        state = {}
+    if state.get("bucket") != conf["bucket"]:   # 저장소가 바뀌면 처음부터 모두 올린다
+        state = {"bucket": conf["bucket"], "files": {}, "manifest_sha": "", "manifest_at": 0}
+
+    os.chdir(root)
+    names = sorted(glob.glob("base/base-*/*.age") + glob.glob("base/base-*/backup_label") + glob.glob("wal-stream/*.age"))
+    known, current, sent, sent_bytes = state["files"], {}, 0, 0
+    try:
+        for name in names:
+            try:
+                st = os.stat(name)
+                old = known.get(name)
+                same = old and old["size"] == st.st_size and old["mtime"] == st.st_mtime_ns
+                if same and time.time() - old["at"] < REFRESH_SEC:
+                    current[name] = old
+                    continue
+                if st.st_size > MAX_PUT:
+                    raise RuntimeError(f"5GB가 넘어 한 번에 올릴 수 없음: {name}")
+                sha = digest(name)
+                with open(name, "rb") as body:
+                    put(conf, name, body, st.st_size, sha)
+            except FileNotFoundError:   # 올리는 사이 청소(pg-backup-prune)가 지운 파일
+                continue
+            current[name] = {"size": st.st_size, "mtime": st.st_mtime_ns, "sha": sha, "at": int(time.time())}
+            known[name] = current[name]
+            sent += 1
+            sent_bytes += st.st_size
+        state["files"] = current   # 여기 없어진 파일은 잊는다
+
+        listing = "".join(f"{e['sha']}  {name}\n" for name, e in current.items())
+        listing_sha = hashlib.sha256(listing.encode()).hexdigest()
+        now = int(time.time())
+        if listing_sha != state["manifest_sha"] or now - state["manifest_at"] >= MANIFEST_SEC:
+            data = f"# {now} {time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(now))}\n{listing}".encode()
+            put(conf, "manifest.txt", data, len(data), hashlib.sha256(data).hexdigest())
+            state["manifest_sha"], state["manifest_at"] = listing_sha, now
+            # 여기까지 왔으면 목록에 있는 모든 파일이 S3에 저장됐다는 답을 받은 것이다. pg-monitor와 audit.yml이 이 시각을 본다.
+            write(os.path.join(here, "last-ok"), f"{now}\n")
+    finally:   # 도중에 끊겨도 올린 것까지는 적어 두고, 다음 실행이 이어서 한다
+        write(state_file, json.dumps(state))
+    if sent:
+        print(f"올림: 파일 {sent}개, {sent_bytes / 1024 / 1024:.1f}MB (S3에 유효한 파일 {len(current)}개)")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (RuntimeError, OSError, http.client.HTTPException) as e:
+        sys.exit(f"다른 장소에 올리지 못함: {e}")
