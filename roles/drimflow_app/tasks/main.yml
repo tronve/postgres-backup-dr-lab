@@ -1,6 +1,7 @@
 - name: 필요한 패키지가 이미 있는지 확인
   ansible.builtin.command: "dpkg-query -W -f '${Status}\\n' {{ drimflow_app_packages | join(' ') }}"
   register: drimflow_app_pkg_check
+  check_mode: false
   changed_when: false
   failed_when: false
 

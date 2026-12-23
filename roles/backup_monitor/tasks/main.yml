@@ -1,6 +1,7 @@
 - name: 알림을 보낼 curl이 있는지 확인
   ansible.builtin.command: which curl
   register: backup_monitor_curl
+  check_mode: false
   changed_when: false
   failed_when: false
 

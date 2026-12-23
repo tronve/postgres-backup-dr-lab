@@ -4,6 +4,7 @@
   delegate_to: localhost
   become: false
   register: base_backup_public_key
+  check_mode: false
   changed_when: "'created' in base_backup_public_key.stderr"
 
 - name: 공개 키를 둘 폴더

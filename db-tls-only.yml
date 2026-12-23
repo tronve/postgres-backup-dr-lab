@@ -20,6 +20,7 @@
             SELECT a.usename || '@' || host(a.client_addr) FROM pg_stat_ssl s JOIN pg_stat_activity a USING (pid)
             WHERE a.client_addr IS NOT NULL AND NOT s.ssl
       register: plain_now
+      check_mode: false
       until: plain_now.rc == 0 and plain_now.stdout == ''
       retries: 12
       delay: 5
@@ -50,5 +51,6 @@
           - -XAtc
           - "SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL OR (type = 'host' AND address NOT IN ('127.0.0.1', '::1'))"
       register: hba_check
+      check_mode: false
       changed_when: false
       failed_when: hba_check.stdout != '0'

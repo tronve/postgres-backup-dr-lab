@@ -1,6 +1,7 @@
 - name: node_exporter가 이미 있는지 확인
   ansible.builtin.command: "dpkg-query -W -f '${Status}' prometheus-node-exporter"
   register: node_exporter_check
+  check_mode: false
   changed_when: false
   failed_when: false
 

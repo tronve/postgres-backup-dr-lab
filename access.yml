@@ -18,6 +18,7 @@
       ansible.builtin.command: printenv SSH_CONNECTION
       become: false
       register: ssh_conn
+      check_mode: false
       changed_when: false
 
     - name: 그 주소가 허용 목록의 관리 주소와 같은지 확인 (다르면 바꾸기 전에 멈춤)
@@ -59,6 +60,7 @@
       args:
         executable: /bin/bash
       register: access_now
+      check_mode: false
       changed_when: false
       failed_when: false
 
