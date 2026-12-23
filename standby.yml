@@ -10,6 +10,7 @@
   tasks:
     - name: DB 주소를 넘겨받은 채라면 내려놓고, PostgreSQL 멈추기
       ansible.builtin.command: /usr/local/sbin/pg-release
+      changed_when: true
 
     # 슬롯은 대기 서버가 아직 받지 않은 WAL을 DB 서버가 지우지 않게 붙잡아 둔다. 옛 슬롯은 지우고 새로 만든다.
     - name: DB 서버의 옛 대기 슬롯 지우기 (접속이 끊길 때까지 기다림)
@@ -63,6 +64,7 @@
         PGPASSFILE: /var/lib/postgresql/.pgpass
         PGSSLMODE: verify-full
         PGSSLROOTCERT: "{{ db_ca_file }}"
+      changed_when: true
 
     - name: 대기 모드로 켜지게 표시 (standby.signal)
       ansible.builtin.file:
@@ -94,7 +96,14 @@
     - name: 복제 상태 (streaming, 동기 여부)
       ansible.builtin.command:
         chdir: /tmp
-        argv: [runuser, -u, postgres, --, psql, -XAtc, "SELECT state || ' / ' || sync_state FROM pg_stat_replication WHERE application_name = '{{ standby_name }}'"]
+        argv:
+          - runuser
+          - -u
+          - postgres
+          - --
+          - psql
+          - -XAtc
+          - "SELECT state || ' / ' || sync_state FROM pg_stat_replication WHERE application_name = '{{ standby_name }}'"
       register: repl
       until: repl.stdout.startswith('streaming')
       retries: 30

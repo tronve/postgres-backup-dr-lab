@@ -20,7 +20,7 @@
     # 쓰지 않는 저장소(PGDG)가 동기화 중이라 갱신이 일부 실패해도, Ubuntu 저장소의 목록은 갱신되므로 넘어간다.
     # 정말 필요한 목록이 없으면 바로 다음 설치에서 실패한다.
     - name: 패키지 목록 갱신 (설치할 때만)
-      ansible.builtin.command: apt-get -o DPkg::Lock::Timeout=600 update
+      ansible.builtin.command: apt-get -o DPkg::Lock::Timeout=600 update  # noqa: command-instead-of-module (모듈은 저장소 하나만 실패해도 멈춤)
       changed_when: false
       failed_when: false
       when: pwquality_check.stdout != 'install ok installed'
@@ -33,7 +33,7 @@
       when: pwquality_check.stdout != 'install ok installed'
 
     # pwquality.conf.d 폴더의 값은 이 파일의 값에 밀리므로 (시험에서 확인) 이 파일에 직접 적는다.
-    - name: 비밀번호 기준 ({{ password_min_length }}자 이상, {{ password_min_classes }}종류 이상, 관리자가 정해 주는 비밀번호에도 적용)
+    - name: 비밀번호 기준 (길이와 문자 종류 수, 관리자가 정해 주는 비밀번호에도 적용)
       ansible.builtin.lineinfile:
         path: /etc/security/pwquality.conf
         regexp: "^#?\\s*{{ item.key }}\\b"

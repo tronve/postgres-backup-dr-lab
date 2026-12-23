@@ -52,9 +52,12 @@
 
     - name: 지금 서버가 이 설정대로인지 확인
       ansible.builtin.shell: |
+        set -o pipefail
         cmp -s /etc/ssh/lab-sshd.conf /etc/ssh/sshd_config.d/00-lab.conf &&
         [ "$(cat /var/lib/lab-firewall.applied 2>/dev/null)" = "$(sha256sum /usr/local/sbin/lab-firewall | cut -d' ' -f1)" ] &&
-        ufw status | grep -q '^Status: active'
+        ufw status | grep '^Status: active' > /dev/null
+      args:
+        executable: /bin/bash
       register: access_now
       changed_when: false
       failed_when: false
@@ -63,24 +66,29 @@
       when: access_now.rc != 0
       block:
         - name: 90초 뒤 푸는 예약 (새 로그인이 안 될 때를 대비)
-          ansible.builtin.shell: |
+          ansible.builtin.shell: |  # noqa: command-instead-of-module (systemd-run으로 만드는 임시 타이머라 모듈로 다룰 수 없음)
             systemctl stop lab-access-rollback.timer lab-access-rollback.service 2>/dev/null
             systemctl reset-failed lab-access-rollback.service 2>/dev/null
             systemd-run --unit=lab-access-rollback --on-active=90 --timer-property=AccuracySec=1s \
               /bin/sh -c 'ufw disable; rm -f /etc/ssh/sshd_config.d/00-lab.conf; systemctl try-reload-or-restart ssh'
+          changed_when: true
 
         - name: SSH 설정 적용 (문법과 실제로 쓰일 값을 확인한 뒤)
           ansible.builtin.shell: |
-            set -e
+            set -e -o pipefail
             cp /etc/ssh/lab-sshd.conf /etc/ssh/sshd_config.d/00-lab.conf
             sshd -t
-            sshd -T | grep -qx 'passwordauthentication no'
-            sshd -T | grep -qx 'permitrootlogin no'
+            sshd -T | grep -x 'passwordauthentication no' > /dev/null
+            sshd -T | grep -x 'permitrootlogin no' > /dev/null
             systemctl try-reload-or-restart ssh
+          args:
+            executable: /bin/bash
+          changed_when: true
 
         - name: 방화벽 적용
           ansible.builtin.command: /usr/local/sbin/lab-firewall
           register: fw
+          changed_when: true
 
         - name: Mac에서 새로 로그인되는지 확인 (열려 있던 연결을 다시 쓰지 않음)
           ansible.builtin.command: >-
@@ -93,7 +101,8 @@
           changed_when: false
 
         - name: 예약 취소
-          ansible.builtin.command: systemctl stop lab-access-rollback.timer
+          ansible.builtin.command: systemctl stop lab-access-rollback.timer  # noqa: command-instead-of-module (임시 타이머)
+          changed_when: true
 
         - name: 이 서버가 받는 연결
           ansible.builtin.debug:

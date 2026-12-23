@@ -7,7 +7,7 @@
 - 패키지 목록 갱신: {{ '모두 받음' if (apt_update.rc | default(1)) == 0 and 'Failed to fetch' not in (apt_update.stderr | default('')) else '일부 저장소는 받지 못함. 빠진 업데이트가 있을 수 있어 다시 실행해야 함' }}
 
 {% set old = dict(before.stdout_lines | reject('match', 'kernel ') | map('split', ' ')) %}
-{% set changed = (after.stdout_lines | default([])) | difference(before.stdout_lines) | reject('match', 'kernel ') | list %}
+{% set changed = (after.stdout_lines | default([])) | difference(before.stdout_lines) | reject('match', 'kernel ') | sort %}
 {% if changed %}
 | 바뀐 패키지 | 전 | 뒤 |
 | --- | --- | --- |

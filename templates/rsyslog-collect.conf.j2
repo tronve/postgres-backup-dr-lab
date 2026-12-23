@@ -14,7 +14,7 @@ ruleset(name="lab_store") {
 # 어느 서버의 기록인지는 보낸 쪽이 적은 이름이 아니라 실제로 접속해 온 주소로 정한다 (이름은 속일 수 있음).
 ruleset(name="lab_receive") {
   set $.server = "unknown";
-{% for h in groups['all'] | difference(groups['monitor']) %}
+{% for h in groups['all'] | difference(groups['monitor']) | sort %}
   if $fromhost-ip == "{{ hostvars[h].ansible_host }}" then set $.server = "{{ h }}";
 {% endfor %}
   call lab_store

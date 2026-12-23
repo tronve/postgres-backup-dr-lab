@@ -19,7 +19,7 @@
     # 쓰지 않는 저장소(PGDG)가 동기화 중이라 갱신이 일부 실패해도, Ubuntu 저장소의 목록은 갱신되므로 넘어간다.
     # 정말 필요한 목록이 없으면 바로 다음 설치에서 실패한다.
     - name: 패키지 목록 갱신 (설치할 때만)
-      ansible.builtin.command: apt-get -o DPkg::Lock::Timeout=600 update
+      ansible.builtin.command: apt-get -o DPkg::Lock::Timeout=600 update  # noqa: command-instead-of-module (모듈은 저장소 하나만 실패해도 멈춤)
       changed_when: false
       failed_when: false
       when: rsyslog_check.stdout != 'install ok installed'
@@ -52,7 +52,7 @@
         mode: "0644"
       notify: rsyslog 재시작
 
-    - name: 보관 기간 ({{ log_keep_days }}일, 하루마다 파일을 나누고 압축)
+    - name: 보관 기간 (log_keep_days일, 하루마다 파일을 나누고 압축)
       ansible.builtin.copy:
         dest: /etc/logrotate.d/central-logs
         mode: "0644"
@@ -130,6 +130,7 @@
   handlers:
     - name: rsyslog 재시작
       ansible.builtin.shell: rsyslogd -N1 && systemctl restart rsyslog
+      changed_when: true
 
     - name: authlog-watch 재시작
       ansible.builtin.systemd:
@@ -153,6 +154,7 @@
   handlers:
     - name: rsyslog 재시작
       ansible.builtin.shell: rsyslogd -N1 && systemctl restart rsyslog
+      changed_when: true
 
 - name: DB 서버와 대기 서버 - 접속과 끊김 기록
   hosts: db:standby

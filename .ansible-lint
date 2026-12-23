@@ -1,0 +1,5 @@
+# 가장 엄격한 묶음(production)으로 본다. 끄는 규칙은 아래 하나뿐이고, 한 곳만 예외인 것은 그 줄에 이유와 함께 noqa로 적는다.
+profile: production
+offline: true
+skip_list:
+  - name[casing]   # 이름은 대문자로 시작하라는 규칙. pg_receivewal, rsyslog 같은 프로그램 이름은 소문자가 맞다

@@ -57,13 +57,16 @@
         audit_rows: >-
           {%- set rows = [] -%}
           {%- for r in local_run.results -%}
-          {%-   set _ = rows.append({'id': r.item.id, 'host': 'Mac', 'rc': r.rc | default(99), 'out': r.stdout_lines | default([]), 'err': r.stderr_lines | default([])}) -%}
+          {%-   set _ = rows.append({'id': r.item.id, 'host': 'Mac', 'rc': r.rc | default(99),
+                                     'out': r.stdout_lines | default([]), 'err': r.stderr_lines | default([])}) -%}
           {%- endfor -%}
           {%- for h in groups['all'] | sort -%}
           {%-   set done = (hostvars[h].audit_run | default({})).results | default([]) -%}
           {%-   if done | length > 0 -%}
           {%-     for r in done if r is not skipped -%}
-          {%-       set _ = rows.append({'id': r.item.id, 'host': h, 'rc': r.rc | default(99), 'out': (['서버에 접속하지 못함'] if (r.unreachable | default(false)) else (r.stdout_lines | default([]))), 'err': r.stderr_lines | default([])}) -%}
+          {%-       set _ = rows.append({'id': r.item.id, 'host': h, 'rc': r.rc | default(99),
+                                         'out': (['서버에 접속하지 못함'] if (r.unreachable | default(false)) else (r.stdout_lines | default([]))),
+                                         'err': r.stderr_lines | default([])}) -%}
           {%-     endfor -%}
           {%-   else -%}
           {%-     for c in audit_checks if (c.where | intersect(hostvars[h].group_names + ['all'])) | length > 0 -%}

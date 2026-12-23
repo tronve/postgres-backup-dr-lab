@@ -154,13 +154,20 @@
         - name: 임시 PostgreSQL을 켜고 WAL을 끝까지 재생
           ansible.builtin.command:
             chdir: /tmp
-            argv: "{{ as_postgres + [pg_bin + '/pg_ctl', '-D', dir + '/data', '-l', dir + '/log', '-o', '-c config_file=' + dir + '/postgresql.conf', '-w', '-t', '300', 'start'] }}"
+            argv: >-
+              {{ as_postgres + [pg_bin + '/pg_ctl', '-D', dir + '/data', '-l', dir + '/log',
+                                '-o', '-c config_file=' + dir + '/postgresql.conf', '-w', '-t', '300', 'start'] }}
+          changed_when: true
 
         # hot_standby를 껐으므로 재생이 끝나기 전에는 접속할 수 없다. 접속됐고 f면 끝까지 재생하고 쓰기까지 열린 것이다.
         - name: 되살아났는지 확인
           ansible.builtin.command:
             chdir: /tmp
-            argv: "{{ as_postgres + ['psql', '-h', dir, '-p', test_port | string, '-XAtc', \"SELECT pg_is_in_recovery(), coalesce(to_char(pg_last_xact_replay_timestamp() AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI:SS'), '없음')\"] }}"
+            argv: "{{ as_postgres + ['psql', '-h', dir, '-p', test_port | string, '-XAtc', replayed_sql] }}"
+          vars:
+            replayed_sql: >-
+              SELECT pg_is_in_recovery(),
+              coalesce(to_char(pg_last_xact_replay_timestamp() AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI:SS'), '없음')
           register: alive
           until: alive.rc == 0 and alive.stdout.startswith('f|')
           retries: 60

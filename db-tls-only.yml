@@ -16,7 +16,9 @@
           - --
           - psql
           - -XAtc
-          - "SELECT a.usename || '@' || host(a.client_addr) FROM pg_stat_ssl s JOIN pg_stat_activity a USING (pid) WHERE a.client_addr IS NOT NULL AND NOT s.ssl"
+          - >-
+            SELECT a.usename || '@' || host(a.client_addr) FROM pg_stat_ssl s JOIN pg_stat_activity a USING (pid)
+            WHERE a.client_addr IS NOT NULL AND NOT s.ssl
       register: plain_now
       until: plain_now.rc == 0 and plain_now.stdout == ''
       retries: 12
@@ -30,7 +32,7 @@
         state: absent
       register: hba_plain
 
-    - name: 접속 규칙 다시 읽기
+    - name: 접속 규칙 다시 읽기  # noqa: no-handler (바로 다음 확인이 새 규칙을 봐야 함)
       ansible.builtin.service:
         name: "postgresql@{{ pg_version }}-main"
         state: reloaded

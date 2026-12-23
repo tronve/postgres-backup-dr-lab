@@ -81,6 +81,7 @@
 
     - name: 정말 막혔는지 확인
       ansible.builtin.shell: |
+        set -o pipefail
         bad=""
         [ "$(passwd -S {{ account }} | cut -d' ' -f2)" = L ] || bad="$bad 비밀번호가_잠기지_않음"
         [ "$(getent passwd {{ account }} | cut -d: -f7)" = /usr/sbin/nologin ] || bad="$bad 로그인_셸이_남음"
@@ -91,6 +92,8 @@
         ! pgrep -u {{ account }} > /dev/null || bad="$bad 돌고_있는_프로그램이_남음"
         [ -z "$bad" ] || { echo "$bad"; exit 1; }
         echo ok
+      args:
+        executable: /bin/bash
       register: os_verified
       changed_when: false
       when: os_account.rc == 0
@@ -197,7 +200,9 @@
 
     - name: 결과
       ansible.builtin.debug:
-        msg: "{{ ['기록: ' ~ revoke_record.dest] + (revoke_rows | map(attribute='host') | zip(revoke_rows | map(attribute='os'), revoke_rows | map(attribute='db')) | map('join', ' / ') | list) }}"
+        msg: >-
+          {{ ['기록: ' ~ revoke_record.dest]
+             + (revoke_rows | map(attribute='host') | zip(revoke_rows | map(attribute='os'), revoke_rows | map(attribute='db')) | map('join', ' / ') | list) }}
 
     - name: 모든 서버에서 끝났는지 확인
       ansible.builtin.assert:

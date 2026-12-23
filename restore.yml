@@ -67,7 +67,9 @@
             mode: "0700"
 
         - name: 가장 최근 베이스 백업 이름 찾기
-          ansible.builtin.shell: "ls {{ backup_root }}/base | sort | tail -n 1"
+          ansible.builtin.shell: "set -o pipefail; ls {{ backup_root }}/base | sort | tail -n 1"
+          args:
+            executable: /bin/bash
           delegate_to: "{{ groups['backup'][0] }}"
           register: base_name
           changed_when: false
@@ -87,6 +89,7 @@
                 set -eo pipefail;
                 rsync -a pgbackup@{{ backup_host }}:{{ backup_root }}/base/{{ base_name.stdout }}/ {{ restore_tmp }}/base/;
                 for f in {{ restore_tmp }}/base/*.age; do age -d -i {{ restore_key }} "$f" | gzip -t; done
+          changed_when: true
 
         - name: PostgreSQL 중지
           ansible.builtin.systemd:
@@ -117,6 +120,7 @@
                 cd {{ restore_tmp }}/base;
                 age -d -i {{ restore_key }} base.tar.gz.age | tar -xz -C {{ pg_data }};
                 if [ -f pg_wal.tar.gz.age ]; then age -d -i {{ restore_key }} pg_wal.tar.gz.age | tar -xz -C {{ pg_data }}/pg_wal; fi
+          changed_when: true
 
         - name: 복구 설정 (어디서 WAL을 가져올지)
           ansible.builtin.copy:
@@ -177,4 +181,6 @@
 
     - name: 결과
       ansible.builtin.debug:
-        msg: "WAL 출처={{ wal_source }} / 베이스 백업={{ base_name.stdout }} / 복구 시간={{ t1.stdout | int - t0.stdout | int }}초 / 줄 수|마지막 id|마지막 시각={{ survived.stdout }}"
+        msg: >-
+          WAL 출처={{ wal_source }} / 베이스 백업={{ base_name.stdout }} / 복구 시간={{ t1.stdout | int - t0.stdout | int }}초
+          / 줄 수|마지막 id|마지막 시각={{ survived.stdout }}

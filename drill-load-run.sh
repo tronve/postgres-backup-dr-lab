@@ -40,7 +40,7 @@ STANDBY=$(sql_on db "SELECT state || ' / ' || sync_state FROM pg_stat_replicatio
 log "사고 전 대기 서버: ${STANDBY:-붙어 있지 않음}"
 if [ "$MODE" = failover ]; then
   case "$STANDBY" in streaming*) ;; *) echo "대기 서버가 실시간으로 받고 있지 않습니다. ansible-playbook standby.yml 을 먼저 실행하세요"; exit 1 ;; esac
-  "$UTMCTL" list | grep -q " started *db1\$" || { echo "db1 VM이 켜져 있지 않습니다"; exit 1; }
+  "$UTMCTL" list | grep " started *db1\$" > /dev/null || { echo "db1 VM이 켜져 있지 않습니다"; exit 1; }
 fi
 
 # 확인은 부하를 켜기 전에 받는다. 입력을 기다리는 동안 Mac이 잠들면 VM이 멈춰 측정이 흐트러진다(실제로 봄).

@@ -12,12 +12,16 @@
         state: started
 
     - name: 가장 최근 베이스 백업 이름
-      ansible.builtin.shell: "ls -1 {{ backup_root }}/base | sort | tail -n 1"
+      ansible.builtin.shell: "set -o pipefail; ls -1 {{ backup_root }}/base | sort | tail -n 1"
+      args:
+        executable: /bin/bash
       register: newest
       changed_when: false
 
     - name: 보관 중인 베이스 백업 수
-      ansible.builtin.shell: "ls -1 {{ backup_root }}/base | wc -l"
+      ansible.builtin.shell: "set -o pipefail; ls -1 {{ backup_root }}/base | wc -l"
+      args:
+        executable: /bin/bash
       register: kept
       changed_when: false
 

@@ -94,8 +94,10 @@
       ansible.builtin.copy:
         dest: "{{ playbook_dir }}/.drill-result"
         mode: "0600"
-        content: |
-          검증 통과: 주문 {{ drill.orderId }} / 실행 {{ drill.executionId }} / 복구 직후 WAITING, 승인 뒤 {{ after.json.status }} {{ after.json.output.status }} / 노드 {{ nodes.json | length }}개 (재고 차감 1회) / 재고 {{ drill.stockBefore }} → {{ stock_after.stdout }} / 재전송 409
+        content: >
+          검증 통과: 주문 {{ drill.orderId }} / 실행 {{ drill.executionId }}
+          / 복구 직후 WAITING, 승인 뒤 {{ after.json.status }} {{ after.json.output.status }}
+          / 노드 {{ nodes.json | length }}개 (재고 차감 1회) / 재고 {{ drill.stockBefore }} → {{ stock_after.stdout }} / 재전송 409
       delegate_to: localhost
       become: false
 

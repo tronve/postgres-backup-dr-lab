@@ -53,8 +53,11 @@ back_to_normal() {
   fi
   echo "== $VM 다시 켜기"
   case "$(state "$VM")" in *stopped*) start_vm "$VM" ;; esac
-  ansible db -m ansible.builtin.wait_for_connection -a "timeout=120" &&
-    ansible db -b -m command -a "{{ pg_bin }}/pg_isready -t 60" || { echo "$VM 이 정상으로 돌아왔는지 확인하세요"; exit 1; }
+  if ! { ansible db -m ansible.builtin.wait_for_connection -a "timeout=120" &&
+         ansible db -b -m command -a "{{ pg_bin }}/pg_isready -t 60"; }; then
+    echo "$VM 이 정상으로 돌아왔는지 확인하세요"
+    exit 1
+  fi
   if [ "$rc" -eq 0 ]; then echo "견본 업데이트 끝. 서비스는 1분 안에 다시 붙습니다"; else echo "견본 업데이트 실패 ($VM 은 다시 켜져 있음)"; fi
   exit "$rc"
 }
