@@ -20,7 +20,7 @@ VALUES=k8s/chart/values.yaml
 [ -n "$TARGET" ] || { sed -n '2,11p' "$0"; exit 1; }
 
 ans() { ansible -i inventory.ini -i k8s/inventory.ini "$@"; }
-on_app() { ans app -b -o -m shell -a "DRILL_FLOW_URL=$APP $1" 2>/dev/null | sed -n 's/.*(stdout) //p' | sed 's/\\n/\n/g'; }
+on_app() { ans app -b -o -m shell -a "DRILL_FLOW_URL=$APP $1" 2>/dev/null | sed -n 's/.*(stdout) //p' | awk '{ gsub(/\\n/, "\n") } 1'; }   # Mac의 sed는 바꿀 말에 줄바꿈을 못 써서 awk를 쓴다
 on_k8s() { ans k8s -b -o -m shell -a "$1" 2>/dev/null | sed -n 's/.*(stdout) //p'; }
 tag() { sed -n 's/^  tag: \([^ ]*\).*/\1/p' "$VALUES"; }
 
@@ -38,7 +38,7 @@ else
 fi
 [ "$(ans app -b -o -m shell -a 'systemctl is-active drimflow || true' 2>/dev/null | sed -n 's/.*(stdout) //p')" != active ] \
   || { echo "app1의 앱이 켜져 있습니다. 먼저 끄세요: ansible app -b -m systemd -a 'name=drimflow state=stopped'"; exit 1; }
-RUNNING=$(on_app "curl -fsS -m 3 $APP/api/system" | sed -n 's/.*"drimflowVersion":"\([^"]*\)".*/\1/p')
+RUNNING=$(on_app "curl -fsS -m 3 $APP/api/system" | sed -n 's/.*"drimflowVersion":"\([^"]*\)".*/\1/p' || true)
 [ "$RUNNING" = "$OLD" ] || { echo "지금 떠 있는 버전(${RUNNING:-응답 없음})이 $VALUES 의 $OLD 와 다릅니다"; exit 1; }
 
 ans all -b -m command -a "chronyc makestep" > /dev/null 2>&1 || true
