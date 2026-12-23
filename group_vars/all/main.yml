@@ -6,6 +6,8 @@ db_host: "{{ hostvars[groups['db'][0]].ansible_host }}"
 backup_host: "{{ hostvars[groups['backup'][0]].ansible_host }}"
 pg_bin: "/usr/lib/postgresql/{{ pg_version }}/bin"
 backup_keep: 3
+# 백업을 푸는 개인 키. Mac에만 두고, 복구할 때만 DB 서버의 메모리에 잠깐 올린다. 이 파일을 잃으면 백업을 풀 수 없다.
+backup_key_file: "{{ playbook_dir }}/secrets/backup-age.key"
 # DB에 접속하는 모든 서버는 암호화하고(TLS), 상대가 우리 CA가 서명한 DB 서버인지까지 확인한다. 인증서는 files/make-db-cert가 만든다.
 db_ca_file: /etc/ssl/lab-db-ca.crt
 db_tls: "sslmode=verify-full sslrootcert={{ db_ca_file }}"

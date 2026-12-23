@@ -60,6 +60,7 @@
     needed_packages:
       - postgresql-common
       - rsync
+      - age
       - "postgresql-client-{{ pg_version }}"
 
   tasks:
@@ -71,15 +72,17 @@
 
     # 패키지가 이미 다 있으면 외부 저장소에 접속하지 않는다. 저장소가 잠깐 깨져도 구성이 멈추지 않게 하기 위함.
     - name: 패키지 목록 새로 받기 (빠진 패키지가 있을 때만)
-      ansible.builtin.apt:
-        update_cache: true
+      ansible.builtin.command: apt-get update
+      changed_when: false
+      failed_when: false  # 저장소 하나가 잠깐 깨져도 다른 목록으로 이어 감. 정말 못 받았으면 아래 설치가 실패함
       when: pkg_check.rc != 0 or (pkg_check.stdout_lines | select('ne', 'install ok installed') | list | length > 0)
 
-    - name: PGDG 저장소 설정 도구와 rsync 설치
+    - name: PGDG 저장소 설정 도구, rsync, 백업 암호화 도구(age) 설치
       ansible.builtin.apt:
         name:
           - postgresql-common
           - rsync
+          - age
         state: present
 
     - name: PGDG 저장소 등록 (등록하면서 패키지 목록도 새로 받음)
@@ -126,6 +129,7 @@
     needed_packages:
       - postgresql-common
       - rsync
+      - age
       - "postgresql-{{ pg_version }}"
 
   tasks:
@@ -137,15 +141,17 @@
 
     # 템플릿(template.yml)으로 만든 서버는 패키지가 이미 있어 이 단계를 건너뛴다. 복구가 외부 저장소 상태에 걸리지 않는다.
     - name: 패키지 목록 새로 받기 (빠진 패키지가 있을 때만)
-      ansible.builtin.apt:
-        update_cache: true
+      ansible.builtin.command: apt-get update
+      changed_when: false
+      failed_when: false  # 저장소 하나가 잠깐 깨져도 다른 목록으로 이어 감. 정말 못 받았으면 아래 설치가 실패함
       when: pkg_check.rc != 0 or (pkg_check.stdout_lines | select('ne', 'install ok installed') | list | length > 0)
 
-    - name: PGDG 저장소 설정 도구와 rsync 설치
+    - name: PGDG 저장소 설정 도구, rsync, 백업 암호화 도구(age) 설치
       ansible.builtin.apt:
         name:
           - postgresql-common
           - rsync
+          - age
         state: present
 
     - name: PGDG 저장소 등록 (등록하면서 패키지 목록도 새로 받음)
@@ -343,26 +349,106 @@
   become: true
 
   tasks:
+    - name: 백업을 암호화할 키 (Mac에 없을 때만 만들고 공개 키를 읽음. 푸는 개인 키는 Mac에만 있음)
+      ansible.builtin.command:
+        argv: ["{{ playbook_dir }}/files/make-backup-key", "{{ backup_key_file }}"]
+      delegate_to: localhost
+      become: false
+      register: backup_public_key
+      changed_when: "'created' in backup_public_key.stderr"
+
+    - name: 공개 키를 둘 폴더
+      ansible.builtin.file:
+        path: /etc/pg-backup
+        state: directory
+        mode: "0755"
+
+    - name: 공개 키 (이것으로는 암호화만 할 수 있고 풀 수 없음)
+      ansible.builtin.copy:
+        dest: /etc/pg-backup/recipient.txt
+        mode: "0644"
+        content: "{{ backup_public_key.stdout }}\n"
+
     - name: 베이스 백업 스크립트
       ansible.builtin.copy:
         dest: /usr/local/bin/pg-base-backup
         mode: "0755"
         content: |
           #!/usr/bin/env bash
-          # DB 서버에서 베이스 백업을 가져와 {{ backup_root }}/base/base-<시각>/ 에 저장한다.
+          # DB 서버에서 베이스 백업을 받아 바로 암호화해 {{ backup_root }}/base/base-<시각>/base.tar.gz.age 로 저장한다.
+          # 평문은 디스크에 쓰지 않는다. 옆에 두는 backup_label은 청소와 되돌리기가 읽는 시작 위치와 시각이고, 데이터는 들어 있지 않다.
           # 받는 동안은 숨김 폴더(.tmp-...)에 쓰고, 끝까지 성공했을 때만 base-... 로 이름을 바꾼다.
           # 그래서 base-* 폴더는 항상 완성된 백업이다. 청소와 복구는 이 이름만 보므로 만들다 만 백업을 집지 않는다.
           set -euo pipefail
+          umask 077
           export PGSSLMODE=verify-full PGSSLROOTCERT={{ db_ca_file }}
           ROOT="{{ backup_root }}/base"
           NAME="base-$(date +%Y%m%d-%H%M%S)"
           TMP="$ROOT/.tmp-$NAME"
           started=$(date +%s)
           rm -rf "$ROOT"/.tmp-*
-          {{ pg_bin }}/pg_basebackup -h {{ db_host }} -U {{ repl_user }} -D "$TMP" \
-            -Ft -z -X stream -c fast -l "$NAME" --no-password
+          mkdir "$TMP"
+          # 한 줄기로 받으려면 백업하는 동안의 WAL도 같은 묶음에 넣어야 한다 (-X fetch)
+          mkfifo "$TMP/copy"
+          tar -xzOf "$TMP/copy" backup_label > "$TMP/backup_label" &
+          label=$!
+          {{ pg_bin }}/pg_basebackup -h {{ db_host }} -U {{ repl_user }} -D - \
+            -Ft -z -X fetch -c fast -l "$NAME" --no-password \
+            | tee "$TMP/copy" | age -R /etc/pg-backup/recipient.txt -o "$TMP/base.tar.gz.age"
+          wait "$label"
+          rm "$TMP/copy"
+          grep -q '^START TIMELINE: ' "$TMP/backup_label"
+          sync "$TMP/base.tar.gz.age"
           mv "$TMP" "$ROOT/$NAME"
           echo "$NAME 완료: $(du -sh "$ROOT/$NAME" | cut -f1), $(( $(date +%s) - started ))초"
+
+    - name: 받은 WAL을 암호화하는 스크립트
+      ansible.builtin.copy:
+        src: files/pg-backup-encrypt
+        dest: /usr/local/bin/pg-backup-encrypt
+        mode: "0755"
+
+    - name: 암호화 작업 정의
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/pg-backup-encrypt.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Encrypt received PostgreSQL WAL files
+
+          [Service]
+          Type=oneshot
+          User=pgbackup
+          ExecStart=/usr/local/bin/pg-backup-encrypt {{ backup_root }} /etc/pg-backup/recipient.txt
+
+    - name: 암호화 타이머 정의 (1분마다)
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/pg-backup-encrypt.timer
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Encrypt received PostgreSQL WAL files every minute
+
+          [Timer]
+          OnBootSec=30
+          OnUnitActiveSec=60
+          AccuracySec=5
+
+          [Install]
+          WantedBy=timers.target
+
+    - name: 지금 한 번 실행 (암호화하기 전에 쌓인 백업과 WAL도 여기서 바뀜. 처음에는 몇 분 걸릴 수 있음)
+      ansible.builtin.systemd:
+        name: pg-backup-encrypt.service
+        state: started
+        daemon_reload: true
+      changed_when: false
+
+    - name: 암호화 타이머 켜기
+      ansible.builtin.systemd:
+        name: pg-backup-encrypt.timer
+        state: started
+        enabled: true
 
 - name: 백업 서버 - 정기 베이스 백업
   hosts: backup
@@ -436,8 +522,7 @@
 
           # 2) 남은 것 중 가장 오래된 백업이 시작된 WAL 파일 이름
           oldest=$(ls -1 "$ROOT/base" | sort | head -n 1)
-          start=$( (tar -xzOf "$ROOT/base/$oldest/base.tar.gz" --occurrence=1 backup_label 2>/dev/null || true) \
-            | sed -n 's/^START WAL LOCATION.*(file \([0-9A-F]*\))$/\1/p')
+          start=$(sed -n 's/^START WAL LOCATION.*(file \([0-9A-F]*\))$/\1/p' "$ROOT/base/$oldest/backup_label" 2>/dev/null || true)
           if [ -z "$start" ]; then
             echo "시작 WAL을 찾지 못해 WAL은 지우지 않음" >&2
             exit 1
@@ -486,7 +571,7 @@
 
           for d in "$ROOT"/base/base-*; do
             [ -d "$d" ] || continue
-            t=$( (tar -xzOf "$d/base.tar.gz" --occurrence=1 backup_label 2>/dev/null || true) | sed -n 's/^START TIMELINE: \([0-9]*\)$/\1/p')
+            t=$(sed -n 's/^START TIMELINE: \([0-9]*\)$/\1/p' "$d/backup_label" 2>/dev/null || true)
             [ -n "$t" ] || { echo "$(basename "$d"): 타임라인을 읽지 못해 그대로 둠" >&2; continue; }
             if (( t > tl )); then
               mkdir -p "$dest/base"; mv "$d" "$dest/base/"; base=$((base + 1))

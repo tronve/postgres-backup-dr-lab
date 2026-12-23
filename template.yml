@@ -15,11 +15,12 @@
         regexp: "^makestep"
         line: makestep 1 -1
 
-    - name: PGDG 저장소 설정 도구와 rsync 설치
+    - name: PGDG 저장소 설정 도구, rsync, 백업 암호화 도구(age) 설치
       ansible.builtin.apt:
         name:
           - postgresql-common
           - rsync
+          - age
         state: present
         update_cache: true
 

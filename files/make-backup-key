@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Mac에서 돈다. 백업을 암호화할 키 쌍을 처음 한 번 만들고, 공개 키를 출력한다. site.yml이 부른다.
+#   make-backup-key <파일>            파일이 없으면 새로 만든다. 있으면 그대로 쓴다
+#   make-backup-key <파일> --rotate   새 키를 덧붙인다. 옛 키는 옛 백업을 푸는 데 필요하므로 남긴다
+# 새 백업은 항상 마지막 키로 암호화하고, 복구는 파일에 있는 모든 키를 차례로 써 본다.
+set -euo pipefail
+FILE=$1
+umask 077
+if [ ! -s "$FILE" ] || [ "${2:-}" = --rotate ]; then
+  command -v age-keygen > /dev/null || { echo "age가 없습니다. Mac에서 brew install age 를 먼저 실행하세요" >&2; exit 1; }
+  mkdir -p "$(dirname "$FILE")"
+  # age 1.4부터는 양자 내성 키를 기본으로 만드는데, Ubuntu 26.04의 age(1.2.1)는 그 키를 모른다. 두 쪽이 모두 아는 X25519 키로 만든다.
+  # 옛 age에는 -pq 옵션이 없고 기본이 X25519다.
+  new=$(age-keygen -pq=false 2> /dev/null || age-keygen 2> /dev/null)
+  printf '%s\n' "$new" >> "$FILE"
+  echo created >&2
+fi
+if grep -q '^AGE-SECRET-KEY-PQ-' "$FILE"; then
+  echo "$FILE 에 서버의 age가 읽지 못하는 양자 내성 키가 있습니다. 이 키로는 백업이 암호화된 적이 없습니다. 다른 이름으로 옮기고 다시 실행하세요" >&2
+  exit 1
+fi
+sed -n 's/^# public key: //p' "$FILE" | tail -n 1

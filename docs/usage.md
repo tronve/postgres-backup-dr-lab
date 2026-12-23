@@ -24,11 +24,12 @@
 | `revoke-account.yml` | 계정 회수. 한 계정을 모든 서버와 DB에서 막고 `compliance/revocations/`에 기록을 남김 |
 | `files/make-db-cert`, `tasks/db-tls.yml`, `tasks/db-ca.yml` | DB 접속 암호화. Mac에서 인증서를 만들어 DB 서버에 두고, 접속하는 서버에는 확인용 CA 인증서를 둠 |
 | `db-tls-only.yml` | 암호화하지 않은 원격 DB 접속을 막음. 암호화하지 않은 접속이 남아 있으면 막지 않고 멈춤. `site.yml`이 부름 |
+| `files/make-backup-key`, `files/pg-backup-encrypt` | 백업 암호화(age, Mac에 `brew install age` 필요). 키는 Mac에서 만들고 backup1에는 공개 키만 둠. 베이스 백업은 받으면서 바로, WAL은 다 받은 파일을 1분마다 압축하고 암호화 |
 | `patch.yml`, `tasks/cluster-health.yml` | 패치. 서버 한 대씩 전체가 정상인지 확인하고 업데이트하고 필요하면 재부팅. 기록은 `compliance/patches/` |
 | `cve-scan.yml`, `files/cve-report` | 설치된 Ubuntu 패키지를 공개된 취약점(CVE) 자료와 비교. 서버에서는 패키지 목록만 읽어 오고 비교는 Mac에서 grype로 함. 결과는 `compliance/reports/cve-<시각>.md` |
 | `docs/key-management.md`, `docs/recovery-objectives.md` | 비밀의 위치와 바꾸는 방법, 복구 목표 시간과 허용 손실 |
 | `audit.yml`, `compliance/` | ISMS-P 인증 기준 25개 항목을 직접 정한 확인 기준으로 자체 점검하고 보고서를 남김 ([설명](../compliance/README.md)) |
-| `restore.yml` | 백업 서버의 베이스 백업과 WAL로 DB 서버 복구 |
+| `restore.yml`, `files/pg-restore-wal` | 백업 서버의 암호화한 베이스 백업과 WAL로 DB 서버 복구. 키가 없거나 맞지 않으면 데이터를 지우기 전에 멈춤 |
 | `template.yml` | DB 서버 견본 VM 만들기 (PostgreSQL 패키지, 시계 설정, 고정 IP만. 구성과 데이터는 넣지 않음) |
 | `recover.sh` | DB 서버가 사라졌을 때의 복구 전체를 순서대로 실행하고 구간별 시간을 기록 |
 | `resume.yml` | 복구 뒤 WAL 수신을 되살리고, 실제로 흐르는 것을 확인한 다음 앱 재시작 |
@@ -51,7 +52,7 @@
 3. 백업 서버: 도구 설치, `pgbackup` 계정, 보관 폴더, `.pgpass`
 4. DB 서버: PostgreSQL 17, 방식 A(rsync 아카이빙), 방식 B용 접속 허용과 복제 계정
 5. 백업 서버: 복제 슬롯과 `pg_receivewal` 서비스 (방식 B)
-6. 백업 서버: 베이스 백업 스크립트와 매일 03:00 타이머
+6. 백업 서버: 암호화한 베이스 백업 스크립트와 매일 03:00 타이머, 받은 WAL을 암호화하는 1분 타이머
 7. 백업 서버: 청소 스크립트와 매일 03:30 타이머 (최근 3개 보관, 그보다 앞선 WAL 삭제)
 8. 백업 서버: 점검 스크립트 `pg-monitor`와 30초 타이머, 알림 설정, 점검 결과 지표
 9. DB 서버: 복제 슬롯이 붙잡는 WAL 상한 2GB
@@ -126,6 +127,8 @@ DB 서버가 통째로 사라졌을 때:
 ./recover.sh
 ```
 
+백업을 푸는 키(`secrets/backup-age.key`)가 있어야 합니다. 없으면 따로 보관한 사본을 먼저 돌려놓습니다([키 관리](key-management.md)).
+
 `recover.sh`가 하는 일:
 
 1. 백업 서버의 WAL 수신 중지 (복구가 끝날 때까지 보관 폴더를 건드리지 않게)
@@ -141,6 +144,8 @@ DB 서버가 통째로 사라졌을 때:
 ```bash
 ansible-playbook template.yml -K -i "<설치 직후의 임시 IP>," -u <사용자> --private-key <SSH 키>
 ```
+
+`template.yml`에 패키지가 늘어나면 견본에도 다시 실행합니다. 하지 않아도 복구는 되지만, 빠진 패키지를 그때 내려받느라 느려지고 외부 저장소 상태에 걸립니다. 견본은 db1과 주소가 같으므로 db1을 끈 동안에만 켤 수 있습니다.
 
 훈련 (db1 VM을 실제로 지웁니다):
 

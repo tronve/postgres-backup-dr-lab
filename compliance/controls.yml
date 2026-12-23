@@ -324,13 +324,20 @@ audit_checks:
   # ---------------------------------------------------------------- 2.7 암호화 적용
   - id: 2.7.1-a
     control: "2.7.1"
-    title: 백업 파일은 암호화해서 보관한다
+    title: 백업 파일은 암호화해서 보관하고, 푸는 키는 백업 서버에 두지 않는다
     where: [backup]
+    # 지금 받고 있는 WAL(.partial)과 방금 닫혀 암호화를 기다리는 파일(5분 이내)은 빼고 본다
     cmd: |
       last=$(ls -1d {{ backup_root }}/base/base-* 2>/dev/null | sort | tail -1)
       [ -n "$last" ] || { echo "베이스 백업 없음"; exit 2; }
+      cd {{ backup_root }} || exit 2
       echo "$(basename "$last"): $(ls "$last" | xargs)"
-      ! ls "$last" | grep -Eq '\.tar(\.gz)?$'
+      plain=$(find . -type f \( -name '*.tar' -o -name '*.tar.gz' -o -regextype posix-extended -regex '.*/[0-9A-F]{24}(\.[^/]*)?' \) ! -name '*.age' ! -name '*.partial' -mmin +5)
+      sealed=$(find . -type f -name '*.age' | wc -l)
+      echo "암호화한 파일 ${sealed}개, 암호화하지 않은 파일 $(printf '%s' "$plain" | grep -c .)개 $(printf '%s' "$plain" | head -3 | xargs)"
+      keys=$(grep -rslE '^AGE-SECRET-KEY-' /etc/pg-backup /home/pgbackup {{ backup_root }}/*.key 2>/dev/null | xargs)
+      echo "이 서버에 있는 푸는 키: ${keys:-없음}"
+      [ -f "$last/base.tar.gz.age" ] && [ -z "$plain" ] && [ -z "$keys" ]
 
   - id: 2.7.2-a
     control: "2.7.2"

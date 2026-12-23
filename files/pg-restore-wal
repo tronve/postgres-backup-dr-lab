@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# 복구 중인 PostgreSQL이 WAL 파일 하나가 필요할 때마다 부른다 (restore.yml이 넣는 restore_command).
+# 백업 서버에서 가져와 개인 키로 풀어 준다. 아직 암호화되지 않은 파일(마지막에 받던 .partial 포함)은 그대로 쓴다.
+#
+# 끝나는 상태가 중요하다. PostgreSQL은 1을 "더 가져올 WAL이 없음"으로 알고 복구를 끝낸다.
+# 그래서 정말 없을 때만 1로 끝낸다. 연결이 끊겼거나 풀지 못한 경우는 255로 끝내 복구 자체를 멈추게 한다.
+# 그러지 않으면 데이터가 중간에서 잘린 채 성공한 것처럼 보인다.
+#
+# 사용법: pg-restore-wal <계정@서버:폴더> <개인 키 파일> <WAL 이름> <둘 곳>
+set -uo pipefail
+REMOTE=$1
+KEY=$2
+NAME=$3
+DEST=$4
+
+tmp=$(mktemp -d "$(dirname "$0")/wal.XXXXXX") || exit 255
+trap 'rm -rf "$tmp"' EXIT
+
+ok=no
+for _ in 1 2 3; do
+  # 있는 것만 가져온다. 모두 없어도 오류가 아니다.
+  if rsync -a --ignore-missing-args "$REMOTE/$NAME" "$REMOTE/$NAME.gz.age" "$REMOTE/$NAME.partial" "$REMOTE/$NAME.partial.gz.age" "$tmp/"; then ok=yes; break; fi
+  sleep 1
+done
+[ "$ok" = yes ] || { echo "$NAME: 백업 서버에서 가져오지 못함" >&2; exit 255; }
+
+unseal() {
+  age -d -i "$KEY" "$1" | gzip -dc > "$DEST" && return 0
+  rm -f "$DEST"
+  echo "$NAME: 암호를 풀지 못함" >&2
+  exit 255
+}
+
+if [ -f "$tmp/$NAME" ]; then
+  mv "$tmp/$NAME" "$DEST" || exit 255
+elif [ -f "$tmp/$NAME.gz.age" ]; then
+  unseal "$tmp/$NAME.gz.age"
+elif [ -f "$tmp/$NAME.partial" ]; then
+  mv "$tmp/$NAME.partial" "$DEST" || exit 255
+elif [ -f "$tmp/$NAME.partial.gz.age" ]; then
+  unseal "$tmp/$NAME.partial.gz.age"
+else
+  exit 1
+fi

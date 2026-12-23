@@ -7,6 +7,7 @@
   vars:
     pg_data: "/var/lib/postgresql/{{ pg_version }}/main"
     restore_tmp: /var/lib/postgresql/restore-tmp
+    restore_key: /run/pg-restore/key  # /run은 메모리라 디스크에 남지 않는다
     wal_remote: "pgbackup@{{ backup_host }}:{{ backup_root }}/wal-{{ wal_source }}"
 
   tasks:
@@ -15,93 +16,157 @@
         that: wal_source in ['push', 'stream']
         fail_msg: "-e wal_source=push 또는 -e wal_source=stream 을 붙여 실행한다"
 
+    # 데이터 폴더를 비우기 전에 확인한다. 키가 없으면 되돌릴 방법이 없는데 지금 데이터만 지우게 된다.
+    - name: 백업을 푸는 키가 Mac에 있는지 확인
+      ansible.builtin.assert:
+        that: lookup('ansible.builtin.file', backup_key_file, errors='ignore') is search('AGE-SECRET-KEY-')
+        fail_msg: "{{ backup_key_file }} 이 없어 백업을 풀 수 없다. 따로 보관한 사본을 그 자리에 돌려놓고 다시 실행한다"
+        quiet: true
+
     - name: 시작 시각 기록
       ansible.builtin.command: date +%s
       register: t0
       changed_when: false
 
-    - name: PostgreSQL 중지
-      ansible.builtin.systemd:
-        name: "postgresql@{{ pg_version }}-main"
-        state: stopped
+    - name: 복구
+      block:
+        - name: 받은 백업을 둘 임시 폴더 새로 만들기
+          ansible.builtin.file:
+            path: "{{ restore_tmp }}"
+            state: "{{ item }}"
+            owner: "{{ 'postgres' if item == 'directory' else omit }}"
+            group: "{{ 'postgres' if item == 'directory' else omit }}"
+            mode: "{{ '0700' if item == 'directory' else omit }}"
+          loop: [absent, directory]
 
-    - name: 데이터 폴더와 임시 폴더 비우기
-      ansible.builtin.file:
-        path: "{{ item }}"
-        state: absent
-      loop:
-        - "{{ pg_data }}"
-        - "{{ restore_tmp }}"
+        - name: 키를 둘 폴더 (메모리)
+          ansible.builtin.file:
+            path: "{{ restore_key | dirname }}"
+            state: directory
+            owner: postgres
+            group: postgres
+            mode: "0700"
 
-    - name: 빈 폴더 만들기
-      ansible.builtin.file:
-        path: "{{ item }}"
-        state: directory
-        owner: postgres
-        group: postgres
-        mode: "0700"
-      loop:
-        - "{{ pg_data }}"
-        - "{{ restore_tmp }}"
+        - name: 백업을 푸는 키를 잠깐 올리기 (끝나면 지움)
+          ansible.builtin.copy:
+            src: "{{ backup_key_file }}"
+            dest: "{{ restore_key }}"
+            owner: postgres
+            group: postgres
+            mode: "0600"
+          vars:
+            ansible_remote_tmp: /dev/shm/.ansible-restore  # Ansible이 전송에 쓰는 임시 파일도 메모리에
+          no_log: true
 
-    - name: 가장 최근 베이스 백업 이름 찾기
-      ansible.builtin.shell: "ls {{ backup_root }}/base | sort | tail -n 1"
-      delegate_to: "{{ groups['backup'][0] }}"
-      register: base_name
-      changed_when: false
+        - name: WAL을 가져와 푸는 스크립트
+          ansible.builtin.copy:
+            src: files/pg-restore-wal
+            dest: "{{ restore_tmp }}/pg-restore-wal"
+            owner: postgres
+            group: postgres
+            mode: "0700"
 
-    - name: 베이스 백업을 가져와 풀기
-      ansible.builtin.command:
-        chdir: /tmp
-        argv:
-          - runuser
-          - -u
-          - postgres
-          - --
-          - bash
-          - -c
-          - >-
-            rsync -a pgbackup@{{ backup_host }}:{{ backup_root }}/base/{{ base_name.stdout }}/ {{ restore_tmp }}/
-            && tar -xzf {{ restore_tmp }}/base.tar.gz -C {{ pg_data }}
-            && tar -xzf {{ restore_tmp }}/pg_wal.tar.gz -C {{ pg_data }}/pg_wal
+        - name: 가장 최근 베이스 백업 이름 찾기
+          ansible.builtin.shell: "ls {{ backup_root }}/base | sort | tail -n 1"
+          delegate_to: "{{ groups['backup'][0] }}"
+          register: base_name
+          changed_when: false
 
-    - name: 복구 설정 (어디서 WAL을 가져올지)
-      ansible.builtin.copy:
-        dest: "{{ pg_data }}/postgresql.auto.conf"
-        owner: postgres
-        group: postgres
-        mode: "0600"
-        content: |
-          restore_command = 'rsync -a {{ wal_remote }}/%f %p || rsync -a {{ wal_remote }}/%f.partial %p'
-          archive_mode = off
+        # 여기까지는 지금 DB를 건드리지 않는다. 키가 맞지 않거나 백업이 깨졌으면 데이터를 지우기 전에 멈춘다.
+        - name: 베이스 백업을 가져와 끝까지 풀리는지 확인
+          ansible.builtin.command:
+            chdir: /tmp
+            argv:
+              - runuser
+              - -u
+              - postgres
+              - --
+              - bash
+              - -c
+              - >-
+                set -eo pipefail;
+                rsync -a pgbackup@{{ backup_host }}:{{ backup_root }}/base/{{ base_name.stdout }}/ {{ restore_tmp }}/base/;
+                for f in {{ restore_tmp }}/base/*.age; do age -d -i {{ restore_key }} "$f" | gzip -t; done
 
-    - name: 복구 모드 표시 파일
-      ansible.builtin.file:
-        path: "{{ pg_data }}/recovery.signal"
-        state: touch
-        owner: postgres
-        group: postgres
-        mode: "0600"
+        - name: PostgreSQL 중지
+          ansible.builtin.systemd:
+            name: "postgresql@{{ pg_version }}-main"
+            state: stopped
 
-    - name: PostgreSQL 시작 (WAL 재생 시작)
-      ansible.builtin.systemd:
-        name: "postgresql@{{ pg_version }}-main"
-        state: started
+        - name: 데이터 폴더 비우기
+          ansible.builtin.file:
+            path: "{{ pg_data }}"
+            state: "{{ item }}"
+            owner: "{{ 'postgres' if item == 'directory' else omit }}"
+            group: "{{ 'postgres' if item == 'directory' else omit }}"
+            mode: "{{ '0700' if item == 'directory' else omit }}"
+          loop: [absent, directory]
 
-    - name: 복구가 끝날 때까지 기다리기
-      ansible.builtin.command:
-        chdir: /tmp
-        argv: [runuser, -u, postgres, --, psql, -Atc, "SELECT pg_is_in_recovery()"]
-      register: in_recovery
-      until: in_recovery.stdout == 'f'
-      retries: 120
-      delay: 1
-      changed_when: false
+        - name: 베이스 백업 풀기
+          ansible.builtin.command:
+            chdir: /tmp
+            argv:
+              - runuser
+              - -u
+              - postgres
+              - --
+              - bash
+              - -c
+              - >-
+                set -eo pipefail;
+                cd {{ restore_tmp }}/base;
+                age -d -i {{ restore_key }} base.tar.gz.age | tar -xz -C {{ pg_data }};
+                if [ -f pg_wal.tar.gz.age ]; then age -d -i {{ restore_key }} pg_wal.tar.gz.age | tar -xz -C {{ pg_data }}/pg_wal; fi
 
-    - name: 끝난 시각 기록
-      ansible.builtin.command: date +%s
-      register: t1
-      changed_when: false
+        - name: 복구 설정 (어디서 WAL을 가져올지)
+          ansible.builtin.copy:
+            dest: "{{ pg_data }}/postgresql.auto.conf"
+            owner: postgres
+            group: postgres
+            mode: "0600"
+            content: |
+              restore_command = '{{ restore_tmp }}/pg-restore-wal {{ wal_remote }} {{ restore_key }} %f %p'
+              archive_mode = off
+
+        - name: 복구 모드 표시 파일
+          ansible.builtin.file:
+            path: "{{ pg_data }}/recovery.signal"
+            state: touch
+            owner: postgres
+            group: postgres
+            mode: "0600"
+
+        - name: PostgreSQL 시작 (WAL 재생 시작)
+          ansible.builtin.systemd:
+            name: "postgresql@{{ pg_version }}-main"
+            state: started
+
+        - name: 복구가 끝날 때까지 기다리기
+          ansible.builtin.command:
+            chdir: /tmp
+            argv: [runuser, -u, postgres, --, psql, -Atc, "SELECT pg_is_in_recovery()"]
+          register: in_recovery
+          until: in_recovery.stdout == 'f'
+          retries: 120
+          delay: 1
+          changed_when: false
+
+        - name: 끝난 시각 기록
+          ansible.builtin.command: date +%s
+          register: t1
+          changed_when: false
+
+        - name: 풀어 쓴 임시 파일 지우기
+          ansible.builtin.file:
+            path: "{{ restore_tmp }}"
+            state: absent
+
+      always:
+        # 복구가 중간에 실패해도 키는 남기지 않는다. 아직 WAL을 재생하는 중이었다면 PostgreSQL이 복구를 멈춘다.
+        - name: 올렸던 키 지우기
+          ansible.builtin.file:
+            path: "{{ restore_key | dirname }}"
+            state: absent
 
     - name: 살아남은 데이터 세기
       ansible.builtin.command:
