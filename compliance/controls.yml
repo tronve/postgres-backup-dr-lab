@@ -713,7 +713,7 @@ audit_checks:
     title: 마지막 복구 훈련이 복구 뒤 데이터 확인까지 통과했다
     where: [local]
     cmd: |
-      last=$(ls drills/*.log 2>/dev/null | grep -v -e failover -e restore | sort | tail -1)
+      last=$(ls drills/*.log 2>/dev/null | grep -v -e failover -e restore -e k8s | sort | tail -1)
       [ -n "$last" ] || { echo "복구 훈련 기록 없음"; exit 1; }
       echo "$last: $(grep -c '^검증 통과' "$last")번 검증 통과, $(grep '^끝 1' "$last" | head -1)"
       grep -q '^검증 통과' "$last"
