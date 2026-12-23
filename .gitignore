@@ -10,3 +10,4 @@ secrets/
 offsite/.terraform/
 *.tfstate
 *.tfstate.*
+ci/rendered/

@@ -12,22 +12,25 @@
 | `group_vars/all/logging.yml` | 접속기록의 보관 기간, 받는 포트, 알림 기준 횟수 |
 | `group_vars/all/secret.yml` | 복제 계정과 앱 계정 비밀번호, 서버의 sudo 비밀번호, 알림 웹훅 주소. Git에 올리지 않음 (`.gitignore`) |
 | `files/drimflow-demo.jar` | 앱 실행 파일. 따로 빌드해서 넣으며 Git에 올리지 않음 |
-| `files/pg-monitor` | 백업 서버에서 30초마다 도는 점검. 이상이 이어지면 웹훅으로 알림, 결과를 지표 파일로도 씀 |
-| `files/grafana-dashboard.json` | 감시 서버의 Grafana 대시보드 "DB 재해 복구 실습" |
-| `templates/` | 감시 서버의 Prometheus 수집 설정, 알림 규칙, Alertmanager 설정 |
+| `roles/backup_monitor/files/pg-monitor` | 백업 서버에서 30초마다 도는 점검. 이상이 이어지면 웹훅으로 알림, 결과를 지표 파일로도 씀 |
+| `roles/monitoring/files/grafana-dashboard.json` | 감시 서버의 Grafana 대시보드 "DB 재해 복구 실습" |
+| `roles/monitoring/templates/` | 감시 서버의 Prometheus 수집 설정, 알림 규칙, Alertmanager 설정 |
 | `secrets/` | 감시용 DB 계정과 Grafana 관리자 비밀번호. 처음 실행할 때 무작위로 만들어지며 Git에 올리지 않음 |
-| `site.yml` | 모든 서버의 전체 구성 |
+| `site.yml` | 모든 서버의 전체 구성. 어느 서버에 어떤 역할을 어떤 순서로 적용하는지만 적혀 있음 |
+| `roles/` | 구성을 나눈 역할 17개. 역할마다 하는 일(`tasks/`), 서버에 놓을 파일(`files/`, `templates/`), 바뀌었을 때의 재시작(`handlers/`)이 함께 있음 |
+| `.github/workflows/ci.yml`, `ci/` | 올릴 때마다 도는 자동 검사와 거기에 쓰는 파일 ([아래](#자동-검사)) |
+| `requirements.yml` | `ansible-core`에 들어 있지 않은 모듈 목록 |
 | `access.yml` | 접근통제. SSH는 키와 정한 계정만, 방화벽은 표에 있는 연결만. 한 대씩 적용하며 새 로그인이 안 되면 90초 안에 스스로 풀림. `site.yml`의 마지막에 불림 |
 | `logging.yml` | 접속기록. DB 접속과 끊김, SSH와 sudo, 방화벽이 막은 연결을 남기고 mon1에도 모아 365일 보관. `site.yml`이 부름 |
 | `files/authlog-watch` | mon1에서 모은 기록의 실패한 시도를 세어 지표로 내보냄. Prometheus가 이 횟수로 알림 |
 | `accounts.yml` | 새로 정하는 OS 비밀번호의 기준 (10자 이상, 2종류 이상). `site.yml`이 부름 |
 | `revoke-account.yml` | 계정 회수. 한 계정을 모든 서버와 DB에서 막고 `compliance/revocations/`에 기록을 남김 |
-| `files/make-db-cert`, `tasks/db-tls.yml`, `tasks/db-ca.yml` | DB 접속 암호화. Mac에서 인증서를 만들어 DB 서버에 두고, 접속하는 서버에는 확인용 CA 인증서를 둠 |
+| `files/make-db-cert`, `roles/db_tls`, `roles/db_ca` | DB 접속 암호화. Mac에서 인증서를 만들어 DB 서버에 두고, 접속하는 서버에는 확인용 CA 인증서를 둠 |
 | `db-tls-only.yml` | 암호화하지 않은 원격 DB 접속을 막음. 암호화하지 않은 접속이 남아 있으면 막지 않고 멈춤. `site.yml`이 부름 |
-| `files/make-backup-key`, `files/pg-backup-encrypt` | 백업 암호화(age, Mac에 `brew install age` 필요). 키는 Mac에서 만들고 backup1에는 공개 키만 둠. 베이스 백업은 받으면서 바로, WAL은 다 받은 파일을 1분마다 압축하고 암호화 |
+| `files/make-backup-key`, `roles/base_backup/files/pg-backup-encrypt` | 백업 암호화(age, Mac에 `brew install age` 필요). 키는 Mac에서 만들고 backup1에는 공개 키만 둠. 베이스 백업은 받으면서 바로, WAL은 다 받은 파일을 1분마다 압축하고 암호화 |
 | `offsite/main.tf` | 다른 장소의 사본을 둘 AWS S3 저장소와 올리기 전용 계정 (Terraform) |
 | `files/make-offsite-key` | 올리기 전용 계정의 액세스 키를 만들어 `secrets/offsite.json`에 저장 |
-| `files/pg-offsite-sync` | 백업 서버에서 1분마다 암호화한 백업과 WAL을 S3에 올림. 지금 유효한 파일의 목록과 지문을 `manifest.txt`로 함께 올림 |
+| `roles/backup_offsite/files/pg-offsite-sync` | 백업 서버에서 1분마다 암호화한 백업과 WAL을 S3에 올림. 지금 유효한 파일의 목록과 지문을 `manifest.txt`로 함께 올림 |
 | `files/offsite-fetch`, `offsite-test.yml` | S3의 사본을 내려받아 지문을 확인하고, db2의 빈 폴더에 임시로 되살려 지금 DB와 비교 |
 | `patch.yml`, `tasks/cluster-health.yml` | 패치. 서버 한 대씩 전체가 정상인지 확인하고 업데이트하고 필요하면 재부팅. 기록은 `compliance/patches/` |
 | `cve-scan.yml`, `files/cve-report` | 설치된 Ubuntu 패키지를 공개된 취약점(CVE) 자료와 비교. 서버에서는 패키지 목록만 읽어 오고 비교는 Mac에서 grype로 함. 결과는 `compliance/reports/cve-<시각>.md` |
@@ -43,34 +46,59 @@
 | `drill-order.yml`, `drill-verify.yml` | 훈련용 주문 넣기, 그 주문이 복구 뒤 정확히 한 번 이어지는지 확인 |
 | `standby.yml` | 대기 서버 db2를 db1에서 처음부터 다시 받아 실시간으로 따라 쓰게 만들기 |
 | `sync-mode.yml` | 동기 복제 켜고 끄기 (`-e sync=on` / `-e sync=off`) |
-| `files/drill-load` | 앱 서버에 깔리는 훈련용 부하 도구. 번호를 붙인 쓰기를 계속 보내고 결과(끊긴 시간, 실패, 잃은 쓰기)를 정리. `latency`로 커밋 시간 측정 |
+| `roles/drimflow_app/files/drill-load` | 앱 서버에 깔리는 훈련용 부하 도구. 번호를 붙인 쓰기를 계속 보내고 결과(끊긴 시간, 실패, 잃은 쓰기)를 정리. `latency`로 커밋 시간 측정 |
 | `drill-load-run.sh` | 쓰기가 들어오는 중의 사고 훈련. `failover`(db1 강제 종료 뒤 db2 승격) 또는 `restore`(db1 삭제 뒤 `recover.sh`) |
-| `files/drill-flow` | 앱 서버에 깔리는 주문 부하 도구. 주문을 계속 넣고 결과(접수가 끊긴 시간, 실행 상태, 잃은 주문, 재고와 끝난 실행 수 비교, 끝나지 않은 실행의 단계별 기록)를 정리 |
+| `roles/drimflow_app/files/drill-flow` | 앱 서버에 깔리는 주문 부하 도구. 주문을 계속 넣고 결과(접수가 끊긴 시간, 실행 상태, 잃은 주문, 재고와 끝난 실행 수 비교, 끝나지 않은 실행의 단계별 기록)를 정리 |
 | `drill-flow-run.sh` | 워크플로 실행 중의 사고 훈련. `failover` 또는 `restore`, 부하를 멈춘 뒤 남은 RUNNING을 지켜보고 남으면 앱 재시작 |
 | `failback.sh` | 승격 훈련 뒤 원래 구성으로 되돌리기 (db2에 승격 뒤 들어온 쓰기는 버리고, 그동안의 백업과 WAL은 백업 서버의 `discarded/`로 옮긴 뒤 새 베이스 백업) |
 | `drills/` | 훈련 기록. 한 번 실행할 때마다 구간별 시간과 확인 결과가 파일 하나로 남음 |
 
-`site.yml`이 만드는 것:
+`site.yml`이 만드는 것 (적용하는 순서):
 
-1. 모든 서버: 시계가 1초 넘게 어긋나면 언제든 한 번에 맞추는 설정 (chrony)
-2. 모든 서버: 지표를 내보내는 node_exporter
-3. 백업 서버: 도구 설치, `pgbackup` 계정, 보관 폴더, `.pgpass`
-4. DB 서버: PostgreSQL 17, 방식 A(rsync 아카이빙), 방식 B용 접속 허용과 복제 계정
-5. 백업 서버: 복제 슬롯과 `pg_receivewal` 서비스 (방식 B)
-6. 백업 서버: 암호화한 베이스 백업 스크립트와 매일 03:00 타이머, 받은 WAL을 암호화하는 1분 타이머
-7. 백업 서버: 다른 장소(S3)에 올리는 스크립트와 1분 타이머 (`secrets/offsite.json`이 있을 때만) / 청소 스크립트와 매일 03:30 타이머 (최근 3개 보관, 그보다 앞선 WAL 삭제)
-8. 백업 서버: 점검 스크립트 `pg-monitor`와 30초 타이머, 알림 설정, 점검 결과 지표
-9. DB 서버: 복제 슬롯이 붙잡는 WAL 상한 2GB
-10. DB 서버: 앱 전용 DB와 계정, 앱 서버에서의 접속만 허용
-11. DB 서버: 감시 전용 읽기 계정 `pgmon`, 감시 서버에서의 접속만 허용
-12. 앱 서버: Java 21, 실행 전용 사용자, 실행 파일, DB 접속 정보, systemd 서비스
-13. 감시 서버: Prometheus, Alertmanager, postgres_exporter(Ubuntu 저장소), Grafana(Grafana 저장소), 알림 규칙, 대시보드
-14. DB 서버: 대기 서버의 복제 접속 허용 / 앱 서버: `psql`과 훈련용 부하 도구 `drill-load`, `drill-flow`
-15. 대기 서버: PostgreSQL 17, db1을 따라 쓰는 설정(슬롯 `db2_standby`), 승격 스크립트 `pg-takeover`(승격 뒤 DB 주소 .12를 넘겨받고 백업용 복제 슬롯을 만듦. 백업 서버가 저절로 이어서 받음)와 내려놓기 스크립트 `pg-release`
-16. DB 서버와 대기 서버: 암호화한 접속만 받기 (`db-tls-only.yml`)
-17. 모든 서버: 비밀번호 기준 (`accounts.yml`)
-18. 모든 서버: 접속기록 (`logging.yml`. rsyslog로 mon1의 `/var/log/remote/<서버>/`에 모음)
-19. 모든 서버: 접근통제 (`access.yml`. SSH 설정, 10분 입력 없으면 끊기, 방화벽)
+| 서버 | 역할 | 하는 일 |
+| --- | --- | --- |
+| 모든 서버 | `chrony` | 시계가 1초 넘게 어긋나면 언제든 한 번에 맞춤 |
+| 모든 서버 | `node_exporter` | 지표를 내보냄 |
+| 백업 서버 | `backup_server` | 도구 설치, `pgbackup` 계정, 보관 폴더, `.pgpass` |
+| DB 서버 | `postgres_primary` | PostgreSQL 17, 방식 A(rsync 아카이빙), 방식 B용 접속 허용과 복제 계정, 대기 서버의 복제 접속 허용, 복제 슬롯이 붙잡는 WAL 상한 2GB |
+| DB 서버 | `postgres_accounts` | 앱 전용 DB와 계정, 감시 전용 읽기 계정 `pgmon`. 각각 앱 서버와 감시 서버에서의 접속만 허용 |
+| 백업 서버 | `wal_receiver` | 복제 슬롯과 `pg_receivewal` 서비스 (방식 B) |
+| 백업 서버 | `base_backup` | 암호화한 베이스 백업 스크립트와 매일 03:00 타이머, 받은 WAL을 암호화하는 1분 타이머 |
+| 백업 서버 | `backup_prune` | 청소 스크립트와 매일 03:30 타이머 (최근 3개 보관, 그보다 앞선 WAL 삭제) |
+| 백업 서버 | `backup_offsite` | 다른 장소(S3)에 올리는 스크립트와 1분 타이머 (`secrets/offsite.json`이 있을 때만) |
+| 백업 서버 | `backup_monitor` | 점검 스크립트 `pg-monitor`와 30초 타이머, 알림 설정, 점검 결과 지표 |
+| 앱 서버 | `drimflow_app` | Java 21, 실행 전용 사용자, 실행 파일, DB 접속 정보, systemd 서비스, 훈련용 부하 도구 `drill-load`와 `drill-flow` |
+| 감시 서버 | `monitoring` | Prometheus, Alertmanager, postgres_exporter(Ubuntu 저장소), Grafana(Grafana 저장소), 알림 규칙, 대시보드 |
+| 대기 서버 | `postgres_standby` | PostgreSQL 17, db1을 따라 쓰는 설정(슬롯 `db2_standby`), 승격 스크립트 `pg-takeover`(승격 뒤 DB 주소 .12를 넘겨받고 백업용 복제 슬롯을 만듦. 백업 서버가 저절로 이어서 받음)와 내려놓기 스크립트 `pg-release` |
+| DB, 대기 | `db-tls-only.yml` | 암호화한 접속만 받기 |
+| 모든 서버 | `accounts.yml` | 비밀번호 기준 |
+| 모든 서버 | `logging.yml` | 접속기록. rsyslog로 mon1의 `/var/log/remote/<서버>/`에 모음 |
+| 모든 서버 | `access.yml` | 접근통제. SSH 설정, 10분 입력 없으면 끊기, 방화벽 |
+
+여러 역할이 같이 쓰는 역할: `pgdg`(PostgreSQL 공식 저장소의 패키지), `db_tls`(DB 서버 인증서), `db_ca`(접속하는 쪽이 확인할 CA 인증서), `postgres_handlers`(PostgreSQL 재시작과 다시 읽기).
+
+## 자동 검사
+
+GitHub에 올릴 때마다 `.github/workflows/ci.yml`이 돕니다. 서버에는 접속하지 않고 비밀 값도 쓰지 않습니다.
+
+| 검사 | 보는 것 |
+| --- | --- |
+| Ansible 문법과 규칙 | 모든 플레이북의 문법, `ansible-lint`의 가장 엄격한 묶음(production). 끈 규칙은 하나이고, 한 곳만 예외인 것은 그 줄에 이유를 적음 |
+| 스크립트와 서버에 놓일 파일 | 서버에 놓일 파일을 가짜 비밀 값으로 실제처럼 만든 뒤 ShellCheck, Python 오류 검사, `promtool`과 `amtool`로 설정 검사 |
+| 알림 규칙 시험 | 가짜 지표를 넣어 정한 시간에 알림이 울리는지, 그 전이나 잠깐 끊긴 때는 울리지 않는지 (`ci/alert-rules.test.yml`) |
+| Terraform | 형식과 문법. AWS에는 접속하지 않음 |
+| 비밀 값 | 지난 커밋 전부에서 비밀번호와 키 모양을 찾음 (Gitleaks) |
+
+자동 검사는 파일이 올바른지까지만 봅니다. 서버에 실제로 적용되는지와 복구가 되는지는 훈련으로 확인합니다.
+
+Mac에서 똑같이 돌리기:
+
+```bash
+pip install -r ci/requirements.txt
+ansible-lint
+ansible-playbook ci/render.yml -e @ci/fake-vars.yml     # ci/rendered/<서버>/ 에 만들어짐
+promtool test rules ci/alert-rules.test.yml             # promtool은 brew install prometheus
+```
 
 ## 사용법
 

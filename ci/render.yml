@@ -1,0 +1,37 @@
+# 서버에 놓일 파일을 실제와 같은 변수로 채워 ci/rendered/<서버>/ 에 만든다. 서버에는 접속하지 않는다.
+# 양식(.j2) 그대로는 문법을 검사할 수 없으므로, 채운 결과를 ShellCheck, promtool, amtool로 검사한다.
+# 사용법: ansible-playbook ci/render.yml -e @ci/fake-vars.yml
+- name: 서버에 놓일 파일 만들어 보기
+  hosts: all
+  connection: local
+  gather_facts: true  # pg-takeover가 네트워크 장치 이름을 쓴다
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    rendered: "{{ playbook_dir }}/rendered/{{ inventory_hostname }}"
+    templates_by_group:
+      all: [templates/lab-firewall.sh.j2]
+      backup:
+        - roles/base_backup/templates/pg-base-backup.j2
+        - roles/backup_prune/templates/pg-backup-prune.j2
+        - roles/backup_prune/templates/pg-backup-setaside.j2
+      standby:
+        - roles/postgres_standby/templates/pg-takeover.j2
+        - roles/postgres_standby/templates/pg-release.j2
+      monitor:
+        - roles/monitoring/templates/prometheus.yml.j2
+        - roles/monitoring/templates/alert-rules.yml.j2
+        - roles/monitoring/templates/alertmanager.yml.j2
+
+  tasks:
+    - name: 폴더
+      ansible.builtin.file:
+        path: "{{ rendered }}"
+        state: directory
+        mode: "0755"
+
+    - name: 채우기
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../{{ item }}"
+        dest: "{{ rendered }}/{{ item | basename | regex_replace('\\.j2$', '') }}"
+        mode: "0644"
+      loop: "{{ templates_by_group.all + templates_by_group[group_names | first] | default([]) }}"

@@ -1,0 +1,5 @@
+# GitHub Actions가 쓰는 검사 도구. 새 버전이 나와도 결과가 갑자기 바뀌지 않게 버전을 고정한다.
+ansible-core==2.18.20
+ansible-lint==26.11.1
+ruff==0.17.8
+shellcheck-py==0.12.0.1

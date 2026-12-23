@@ -1,0 +1,131 @@
+# 알림 규칙 시험. 가짜 지표를 넣어, 정한 시간에 알림이 울리고 그 전에는 울리지 않는지 확인한다.
+# 사용법: ansible-playbook ci/render.yml -e @ci/fake-vars.yml && promtool test rules ci/alert-rules.test.yml
+rule_files: [rendered/mon1/alert-rules.yml]
+evaluation_interval: 5s
+
+tests:
+  - name: DB 서버가 응답하지 않으면 15초 뒤 알린다 (exporter는 살아 있고 DB만 죽은 경우)
+    interval: 5s
+    input_series:
+      - series: 'pg_up{job="postgres", server="db1"}'
+        values: 1x11 0x24    # 1분에 죽음
+      - series: 'up{job="postgres", server="db1"}'
+        values: 1x36
+    alert_rule_test:
+      - {eval_time: 1m10s, alertname: DBDown, exp_alerts: []}
+      - eval_time: 1m15s
+        alertname: DBDown
+        exp_alerts:
+          - exp_labels: {server: db1, job: postgres, severity: critical}
+            exp_annotations:
+              summary: "[db1] DB 서버 응답 없음"
+              description: "감시 서버에서 DB에 접속하지 못한 지 15초가 넘었습니다."
+
+  - name: 지표를 아예 받지 못해도 DB 응답 없음으로 알린다
+    interval: 5s
+    input_series:
+      - series: 'up{job="postgres", server="db1"}'
+        values: 0x12
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: DBDown
+        exp_alerts:
+          - exp_labels: {server: db1, job: postgres, severity: critical}
+            exp_annotations:
+              summary: "[db1] DB 서버 응답 없음"
+              description: "감시 서버에서 DB에 접속하지 못한 지 15초가 넘었습니다."
+
+  - name: 10초 끊겼다 돌아오면 알리지 않는다
+    interval: 5s
+    input_series:
+      - series: 'pg_up{job="postgres", server="db1"}'
+        values: 1x5 0x1 1x20
+    alert_rule_test:
+      - {eval_time: 40s, alertname: DBDown, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: DBDown, exp_alerts: []}
+
+  - name: 백업용 복제 슬롯이 없으면 1분 뒤 알린다 (대기 서버 슬롯만 있는 경우)
+    interval: 15s
+    input_series:
+      - series: 'pg_up{job="postgres", server="db1"}'
+        values: 1x12
+      - series: 'pg_replication_slot_slot_is_active{slot_name="db2_standby", server="db1"}'
+        values: 1x12
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: WalSlotMissing
+        exp_alerts:
+          - exp_labels: {server: db1, job: postgres, severity: critical}
+            exp_annotations:
+              summary: "[db1] 복제 슬롯 backup1_wal 없음"
+              description: "DB는 응답하는데 백업 서버가 쓰는 복제 슬롯이 없습니다."
+
+  - name: 백업 서버의 WAL 수신이 끊기면 1분 뒤 알리고, 슬롯이 없다는 알림은 울리지 않는다
+    interval: 15s
+    input_series:
+      - series: 'pg_up{job="postgres", server="db1"}'
+        values: 1x12
+      - series: 'pg_replication_slot_slot_is_active{slot_name="backup1_wal", server="db1"}'
+        values: 1x3 0x8    # 1분에 끊김
+    alert_rule_test:
+      - {eval_time: 1m45s, alertname: WalSlotInactive, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: WalSlotMissing, exp_alerts: []}
+      - eval_time: 2m
+        alertname: WalSlotInactive
+        exp_alerts:
+          - exp_labels: {server: db1, slot_name: backup1_wal, severity: critical}
+            exp_annotations:
+              summary: "[db1] WAL 수신이 복제 슬롯에 붙어 있지 않음"
+              description: "백업 서버의 pg_receivewal이 슬롯 backup1_wal에 1분 넘게 접속하지 않았습니다. 이 동안 쓴 데이터는 백업 서버에 없습니다."
+
+  - name: 마지막 베이스 백업이 26시간을 넘으면 알린다
+    interval: 1m
+    input_series:
+      - series: 'pg_monitor_newest_base_backup_timestamp_seconds{server="backup1"}'
+        values: 0x1600
+    alert_rule_test:
+      - {eval_time: 26h, alertname: BaseBackupTooOld, exp_alerts: []}
+      - eval_time: 26h2m
+        alertname: BaseBackupTooOld
+        exp_alerts:
+          - exp_labels: {server: backup1, severity: warning}
+            exp_annotations:
+              summary: "[backup1] 베이스 백업이 26시간 넘게 없음"
+              description: "마지막 백업이 1d 2h 2m 0s 전"
+
+  - name: 백업 서버의 점검이 결과를 쓰지 않으면 알린다 (지표가 처음부터 없는 경우도)
+    interval: 15s
+    input_series: []
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: PgMonitorStopped
+        exp_alerts:
+          - exp_labels: {server: backup1, severity: critical}
+            exp_annotations:
+              summary: "[backup1] pg-monitor 점검이 멈춤"
+              description: "백업 서버의 점검이 2분 넘게 결과를 쓰지 않았습니다. 백업 서버나 점검 타이머를 확인하세요."
+
+  - name: DB가 접속을 한 번이라도 거부하면 알린다. SSH 실패는 5번부터 알린다
+    interval: 15s
+    input_series:
+      - series: 'authlog_failures_total{kind="db_rejected", target="db2"}'
+        values: 0x3 1x20
+      - series: 'authlog_failures_total{kind="ssh", target="app1"}'
+        values: 0x3 3x20
+      - series: 'authlog_failures_total{kind="ssh", target="db1"}'
+        values: 0x3 6x20
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: DbConnectionRejected
+        exp_alerts:
+          - exp_labels: {kind: db_rejected, target: db2, severity: warning}
+            exp_annotations:
+              summary: "[db2] 허용하지 않은 DB 접속 시도"
+              description: "접속 허용 목록(pg_hba.conf)에 없는 접속이 거부됐습니다. 감시 서버의 /var/log/remote/db2/db.log 를 확인하세요."
+      - eval_time: 5m
+        alertname: AuthFailuresSsh
+        exp_alerts:
+          - exp_labels: {kind: ssh, target: db1, severity: warning}
+            exp_annotations:
+              summary: "[db1] SSH 로그인 실패 반복"
+              description: "5분 안에 5번 이상 실패했습니다. 감시 서버의 /var/log/remote/db1/auth.log 에서 출발지와 계정을 확인하세요."

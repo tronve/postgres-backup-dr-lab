@@ -1,0 +1,96 @@
+# 올릴 때마다 도는 자동 검사. 서버에는 접속하지 않는다. 비밀 값도 쓰지 않는다.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ansible:
+    name: Ansible 문법과 규칙
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: ci/requirements.txt
+      - name: 도구 설치
+        run: |
+          pip install -q -r ci/requirements.txt
+          ansible-galaxy collection install -r requirements.yml
+      - name: 문법 (모든 플레이북)
+        run: |
+          for playbook in *.yml ci/render.yml; do
+            [ "$playbook" = requirements.yml ] || ansible-playbook --syntax-check "$playbook" > /dev/null
+          done
+      - name: 규칙 (ansible-lint, production)
+        run: ansible-lint
+
+  scripts:
+    name: 스크립트와 서버에 놓일 파일
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: ci/requirements.txt
+      - name: 도구 설치
+        run: |
+          pip install -q -r ci/requirements.txt
+          ci/install-tools.sh "$RUNNER_TEMP/bin" promtool amtool
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: 서버에 놓일 파일을 가짜 비밀 값으로 만들기
+        run: ansible-playbook ci/render.yml -e @ci/fake-vars.yml
+      - name: 셸 스크립트 (저장소의 것과 서버에 놓일 것)
+        run: grep -rlIE '^#!.*\b(ba)?sh$' --exclude-dir=.git --exclude='*.j2' . | xargs shellcheck
+      - name: Python 스크립트
+        run: grep -rlIE '^#!.*\bpython3$' --exclude-dir=.git . | xargs ruff check --isolated --select E9,F
+      - name: Prometheus와 Alertmanager 설정
+        run: |
+          promtool check config --syntax-only ci/rendered/mon1/prometheus.yml
+          promtool check rules ci/rendered/mon1/alert-rules.yml
+          amtool check-config ci/rendered/mon1/alertmanager.yml
+      - name: 알림 규칙 시험 (정한 시간에 울리는지)
+        run: promtool test rules ci/alert-rules.test.yml
+      - name: Grafana 대시보드 (JSON)
+        run: python3 -m json.tool roles/monitoring/files/grafana-dashboard.json > /dev/null
+
+  terraform:
+    name: Terraform
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: offsite
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e  # v4.0.1
+        with:
+          terraform_version: 1.17.3
+      - run: terraform fmt -check -diff
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+
+  secrets:
+    name: 비밀 값이 올라가지 않았는지
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+        with:
+          fetch-depth: 0  # 지금 파일만이 아니라 지난 커밋 전부
+      - run: ci/install-tools.sh "$RUNNER_TEMP/bin" gitleaks
+      - run: '"$RUNNER_TEMP/bin/gitleaks" git --no-banner --redact .'

@@ -1,0 +1,6 @@
+# 비밀 값 대신 넣는 가짜 값. 자동 검사에서 양식을 채워 볼 때만 쓴다.
+repl_password: ci-fake
+app_db_password: ci-fake
+monitor_db_password: ci-fake
+grafana_admin_password: ci-fake
+alert_webhook_url: https://example.invalid/webhook
