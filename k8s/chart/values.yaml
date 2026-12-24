@@ -30,6 +30,7 @@ db:
   passwordSecret: drimflow-db   # 키 이름은 password. k8s.yml이 만든다 (Git에는 없음)
   tls: true
   caConfigMap: lab-db-ca        # 키 이름은 ca.crt. k8s.yml이 만든다
+  params: ""                    # DB 주소 뒤에 더 붙일 설정. 여러 개면 &로 잇는다
 
 resources:
   requests: {cpu: 250m, memory: 512Mi}

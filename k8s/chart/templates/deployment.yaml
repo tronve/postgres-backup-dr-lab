@@ -32,7 +32,7 @@ spec:
             - {name: http, containerPort: 8080}
           env:
             - name: SPRING_DATASOURCE_URL
-              value: "jdbc:postgresql://{{ .Values.db.host }}:{{ .Values.db.port }}/{{ .Values.db.name }}{{ if .Values.db.tls }}?sslmode=verify-full&sslrootcert=/etc/lab-db-ca/ca.crt{{ end }}"
+              value: "jdbc:postgresql://{{ .Values.db.host }}:{{ .Values.db.port }}/{{ .Values.db.name }}{{ with join "&" (compact (list (ternary "sslmode=verify-full&sslrootcert=/etc/lab-db-ca/ca.crt" "" .Values.db.tls) .Values.db.params)) }}?{{ . }}{{ end }}"
             - {name: DB_USERNAME, value: {{ .Values.db.user | quote }}}
             - name: DB_PASSWORD
               valueFrom:
