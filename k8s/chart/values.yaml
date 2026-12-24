@@ -15,6 +15,9 @@ readiness: engine
 # 끄기 전에 새 주문을 막고 돌던 주문이 끝나기를 기다릴지. 끄면 되돌릴 때 멈춘 채 남는 주문이 생긴다 (docs/experiments.md 실험 10)
 drain: true
 
+# 서버와 연결이 끊기면 몇 초 뒤에 앱을 다른 서버로 옮길지. 비워 두면 Kubernetes 기본값(300초)이다
+nodeDownSeconds:
+
 nodePort: 30080
 servicePort: 80   # 클러스터 안에서 부르는 포트
 # 앱에 닿을 수 있는 주소. 앱의 API에는 로그인이 없으므로 좁게 둔다. 10.0.0.0/24처럼 범위로도 적을 수 있다

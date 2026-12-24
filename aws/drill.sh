@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # AWS에서 주문을 계속 넣는 중에 하나를 멈추고, 주문 접수가 얼마나 끊기는지 잰다.
 #
-#   aws/drill.sh db   RDS를 대기 쪽으로 넘김 (다시 시작하면서 다른 가용 영역으로)
+#   aws/drill.sh db     RDS를 대기 쪽으로 넘김 (다시 시작하면서 다른 가용 영역으로)
+#   aws/drill.sh node   앱이 도는 서버의 전원을 끔 (정상 종료 절차 없이)
+#   aws/drill.sh az     앱과 DB가 있는 가용 영역을 통째로 끊음 (네트워크 차단, 서버 전원 끄기, DB 넘기기)
 #
 # 주문은 Mac에서 인터넷과 로드 밸런서를 거쳐 넣는다. VM 훈련과 같은 drill-flow를 쓰므로 결과를 나란히 비교할 수 있다.
 # 끝나면 drills/<시각>-aws-<이름>.log 에 끊긴 시간, 잃은 주문, 재고 일치 여부가 남는다.
+# 끈 서버는 AWS가 지우고 새 서버로 바꾼다. 다음 실험은 서버 2대와 DB가 모두 정상이 될 때까지 기다렸다가 시작한다.
 set -euo pipefail
 cd "$(dirname "$0")"
 export AWS_PROFILE=deploy AWS_REGION=ap-northeast-2
@@ -15,97 +18,153 @@ AFTER=${AFTER:-30}      # 다시 접수된 뒤 더 흘리는 시간(초)
 LIMIT=${LIMIT:-900}     # 이만큼 기다려도 돌아오지 않으면 그대로 정리한다
 RATE=${RATE:-5}         # 한 줄이 1초에 넣는 주문 수
 WORKERS=${WORKERS:-4}   # 동시에 넣는 줄 수. 5 x 4로 VM 실험 8과 비슷한 초당 17건쯤이 된다
-case "$MODE" in db) ;; *) sed -n '2,8p' "$0"; exit 1 ;; esac
+case "$MODE" in db|node|az) ;; *) sed -n '2,11p' "$0"; exit 1 ;; esac
 
 k() { kubectl --context orders-aws "$@"; }
 now() { python3 -c 'import time; print(f"{time.time():.3f}")'; }
 since() { python3 -c 'import sys; print(f"{float(sys.argv[1]) - float(sys.argv[2]):.1f}")' "$(now)" "$1"; }
 db() { aws rds describe-db-instances --db-instance-identifier orders --query "DBInstances[0].$1" --output text; }
+app_pod() { k -n drimflow get pod -l app.kubernetes.io/name=drimflow-demo -o jsonpath="{.items[0].$1}"; }
+zone_of() { k get node "$1" -o jsonpath='{.metadata.labels.topology\.kubernetes\.io/zone}'; }
+ready_nodes() { k get nodes --no-headers | awk '$2 == "Ready"' | wc -l | tr -d ' '; }
 
 URL=$(terraform output -raw url)
+DB_HOST=$(terraform output -raw db_host)
 APP_DB_PASSWORD=$(k -n drimflow get secret drimflow-db -o jsonpath='{.data.password}' | base64 --decode)
 export APP_DB_PASSWORD DRILL_FLOW_URL="$URL/wf" DRILL_FLOW_ENV=/dev/null
 export DRILL_FLOW_STATE="${TMPDIR:-/tmp}/drill-flow-aws"
 flow() { PATH="$PWD/bin:$PATH" python3 ../roles/drimflow_app/files/drill-flow "$@"; }
 
+tmp=$(mktemp -d)
+LOAD='' FENCE='' OPEN_ACL=''
+# 막아 둔 네트워크는 어떻게 끝나든 되돌린다
+finish() {
+  [ -z "$LOAD" ] || kill "$LOAD" 2>/dev/null || true
+  if [ -n "$FENCE" ]; then
+    echo "네트워크를 원래대로 되돌림"
+    local id
+    for id in $(aws ec2 describe-network-acls --network-acl-ids "$FENCE" --query 'NetworkAcls[0].Associations[].NetworkAclAssociationId' --output text); do
+      aws ec2 replace-network-acl-association --association-id "$id" --network-acl-id "$OPEN_ACL" > /dev/null
+    done
+    aws ec2 delete-network-acl --network-acl-id "$FENCE"
+    FENCE=''
+  fi
+  rm -rf "$tmp"
+}
+trap finish EXIT
+
+# ---------- 준비: 앞 실험의 뒷정리가 끝나고 모두 정상인지 ----------
+for _ in $(seq 90); do
+  STATUS=$(db DBInstanceStatus) NODES=$(ready_nodes)
+  [ "$STATUS" = available ] && [ "$NODES" -ge 2 ] && break
+  echo "준비를 기다림 (DB $STATUS, 정상인 서버 ${NODES}대)"; sleep 10
+done
+[ "$STATUS" = available ] && [ "$NODES" -ge 2 ] && [ "$(db MultiAZ)" = True ] || { echo "DB나 서버가 준비되지 않았습니다"; exit 1; }
+k -n drimflow rollout status deployment/drimflow-demo --timeout=180s > /dev/null
+
+NODE=$(app_pod spec.nodeName)
+if [ "$MODE" = az ]; then
+  # 가장 나쁜 경우를 보려고 앱을 일하는 DB와 같은 영역에 둔다
+  ZONE=$(db AvailabilityZone)
+  if [ "$(zone_of "$NODE")" != "$ZONE" ]; then
+    echo "앱을 DB가 있는 ${ZONE}로 옮김"
+    k cordon "$NODE" > /dev/null
+    k -n drimflow delete pod "$(app_pod metadata.name)" > /dev/null
+    k -n drimflow rollout status deployment/drimflow-demo --timeout=180s > /dev/null
+    k uncordon "$NODE" > /dev/null
+    NODE=$(app_pod spec.nodeName)
+  fi
+  [ "$(zone_of "$NODE")" = "$ZONE" ] || { echo "앱을 ${ZONE}로 옮기지 못했습니다"; exit 1; }
+fi
+if [ "$MODE" != db ]; then
+  INSTANCE=$(k get node "$NODE" -o jsonpath='{.spec.providerID}'); INSTANCE=${INSTANCE##*/}
+  # 결과를 셀 psql 파드가 함께 꺼지지 않게 다른 서버에 둔다
+  OTHER=$(k get nodes --no-headers | awk -v broken="$NODE" '$1 != broken && $2 == "Ready" {print $1; exit}')
+  if [ "$(k -n dbtools get pod psql -o jsonpath='{.spec.nodeName}' 2>/dev/null)" != "$OTHER" ]; then
+    k -n dbtools delete pod psql --ignore-not-found --force --grace-period=0 > /dev/null 2>&1
+    sed "s|__DB_HOST__|$DB_HOST|" psql.yaml | k patch --local -f - --type merge -p "{\"spec\":{\"nodeName\":\"$OTHER\"}}" -o yaml | k apply -f - > /dev/null
+    k -n dbtools wait --for=condition=Ready pod/psql --timeout=120s > /dev/null
+  fi
+fi
+if [ "$MODE" = az ]; then
+  VPC=$(aws ec2 describe-subnets --filters Name=tag:project,Values=aws_project --query 'Subnets[0].VpcId' --output text)
+  SUBNETS=$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$VPC" "Name=availability-zone,Values=$ZONE" --query 'Subnets[].SubnetId' --output text)
+  OPEN_ACL=$(aws ec2 describe-network-acls --filters "Name=vpc-id,Values=$VPC" Name=default,Values=true --query 'NetworkAcls[0].NetworkAclId' --output text)
+fi
+for _ in $(seq 20); do curl -fsS -m 3 -o /dev/null "$URL/wf/api/system" 2>/dev/null && READY=yes && break; sleep 3; done
+[ "${READY:-}" = yes ] || { echo "앱에 닿지 않습니다. 집 IP가 바뀌었으면 terraform.tfvars부터 다시 만드세요"; exit 1; }
+
 mkdir -p ../drills "$DRILL_FLOW_STATE"
 rm -f "$DRILL_FLOW_STATE/log"
 OUT="../drills/$(date +%Y%m%d-%H%M%S)-aws-$MODE.log"
 log() { echo "$*" | tee -a "$OUT"; }
-
 log "AWS 훈련 $MODE, 시작 $(date '+%Y-%m-%d %H:%M:%S'), 절차 버전 $(git rev-parse --short HEAD)"
-log "앱: $(k -n drimflow get deployment drimflow-demo -o jsonpath='{.spec.template.metadata.labels.app\.kubernetes\.io/version}'), 서버 $(k -n drimflow get pod -l app.kubernetes.io/name=drimflow-demo -o jsonpath='{.items[0].spec.nodeName}')"
-
-# 바로 앞 실험의 뒷정리가 끝나야 다시 넘길 수 있다
-for _ in $(seq 60); do [ "$(db DBInstanceStatus)" = available ] && break; echo "DB가 준비되기를 기다림 ($(db DBInstanceStatus))"; sleep 10; done
-[ "$(db DBInstanceStatus)" = available ] && [ "$(db MultiAZ)" = True ] || { echo "DB가 준비되지 않았습니다"; exit 1; }
-curl -fsS -m 5 -o /dev/null "$URL/wf/api/system" || { echo "앱에 닿지 않습니다. 집 IP가 바뀌었으면 terraform.tfvars부터 다시 만드세요"; exit 1; }
+log "앱 $(k -n drimflow get deployment drimflow-demo -o jsonpath='{.spec.template.metadata.labels.app\.kubernetes\.io/version}'), 앱이 있는 영역 $(zone_of "$NODE"), 일하는 DB의 영역 $(db AvailabilityZone)"
+log "서버가 응답하지 않을 때 앱을 옮기기까지: $(app_pod 'spec.tolerations[?(@.key=="node.kubernetes.io/unreachable")].tolerationSeconds')초"
 
 echo; echo "== 주문 넣기 시작 (${WARM}초 뒤 사고)"
 PATH="$PWD/bin:$PATH" python3 ../roles/drimflow_app/files/drill-flow _loop "$RATE" "$WORKERS" &
 LOAD=$!
-trap 'kill "$LOAD" 2>/dev/null || true' EXIT
 for _ in $(seq 30); do [ -s "$DRILL_FLOW_STATE/log" ] && break; kill -0 "$LOAD" 2>/dev/null || break; sleep 1; done
 [ -s "$DRILL_FLOW_STATE/log" ] || { echo "주문을 넣지 못했습니다"; exit 1; }
 sleep "$WARM"
 
+# ---------- 사고 ----------
 N0=$(flow count)
 STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 T0=$(now)
 log "사고 직전 주문 번호: $N0"
-aws rds reboot-db-instance --db-instance-identifier orders --force-failover --query 'DBInstance.DBInstanceStatus' --output text > /dev/null
-log "사고: $(date '+%H:%M:%S') RDS를 대기 쪽으로 넘기라고 명령"
+if [ "$MODE" = az ]; then
+  # 규칙이 하나도 없는 출입 명단은 모두 막는다. 영역의 서브넷 셋(공개, 앱, DB)을 여기에 붙인다
+  FENCE=$(aws ec2 create-network-acl --vpc-id "$VPC" --query NetworkAcl.NetworkAclId --output text)
+  for subnet in $SUBNETS; do
+    id=$(aws ec2 describe-network-acls --filters "Name=association.subnet-id,Values=$subnet" --query "NetworkAcls[0].Associations[?SubnetId=='$subnet'].NetworkAclAssociationId | [0]" --output text)
+    aws ec2 replace-network-acl-association --association-id "$id" --network-acl-id "$FENCE" > /dev/null
+  done
+  log "사고 +$(since "$T0")초: $ZONE 네트워크 차단"
+fi
+if [ "$MODE" != db ]; then
+  aws ec2 stop-instances --instance-ids "$INSTANCE" --skip-os-shutdown --force > /dev/null
+  log "사고 +$(since "$T0")초: $(zone_of "$NODE") 앱 서버 전원 끄기 명령"
+fi
+if [ "$MODE" != node ]; then
+  aws rds reboot-db-instance --db-instance-identifier orders --force-failover > /dev/null
+  log "사고 +$(since "$T0")초: DB를 대기 쪽으로 넘기라고 명령"
+fi
 
-# RDS가 다 넘어갔다고 하고, 마지막 주문 20건이 모두 접수될 때까지 기다린다
+# ---------- 돌아올 때까지: DB가 넘어갔고, 앱이 다른 서버에서 준비됐고, 마지막 주문 20건이 모두 접수됨 ----------
 events() { aws rds describe-events --source-type db-instance --source-identifier orders --start-time "$STARTED" --query 'Events[].[Date,Message]' --output text; }
 steady() { [ "$(tail -n 20 "$DRILL_FLOW_STATE/log" | awk '$4 == 200 || $4 == 202' | wc -l | tr -d ' ')" = 20 ]; }
+LAST='' MOVED=$([ "$MODE" = db ] && echo yes || echo no) SWITCHED=$([ "$MODE" = node ] && echo yes || echo no)
 while :; do
-  sleep 5
-  moved=아직; seen=$(events || true); grep -qiE 'failover.*complete' <<< "$seen" && moved=끝
-  orders=끊김; steady && orders=정상
-  echo "  $(since "$T0")초: 넘기기 $moved, 주문 접수 $orders"
-  [ "$moved" = 끝 ] && [ "$orders" = 정상 ] && break
-  [ "$(since "$T0" | cut -d. -f1)" -lt "$LIMIT" ] || { log "${LIMIT}초 안에 돌아오지 않음"; break; }
+  sleep 3
+  if [ "$SWITCHED" = no ]; then
+    seen=$(events || true)
+    if grep -qiE 'failover.*complete' <<< "$seen"; then SWITCHED=yes; log "사고 +$(since "$T0")초: DB가 넘어감"; fi
+  fi
+  if [ "$MODE" != db ] && k get nodes -o json > "$tmp/nodes" 2>/dev/null && k -n drimflow get pods -o json > "$tmp/pods" 2>/dev/null; then
+    line=$(python3 drill-tools.py state "$tmp/nodes" "$tmp/pods" "$NODE")
+    [ "${line#?}" = "$LAST" ] || { LAST=${line#?}; log "사고 +$(since "$T0")초: $LAST"; }
+    if [ "${line%"${line#?}"}" = + ]; then MOVED=yes; else MOVED=no; fi
+  fi
+  orders=끊김; if steady; then orders=정상; fi
+  passed=$(since "$T0")
+  echo "  ${passed}초: 주문 접수 $orders"
+  [ "$SWITCHED" = yes ] && [ "$MOVED" = yes ] && [ "$orders" = 정상 ] && break
+  [ "${passed%.*}" -lt "$LIMIT" ] || { log "${LIMIT}초 안에 돌아오지 않음"; break; }
 done
 echo "${AFTER}초 더 흘림"; sleep "$AFTER"
 kill "$LOAD" 2>/dev/null || true
 wait "$LOAD" 2>/dev/null || true
+LOAD=''
 log "주문 멈춤: 사고 $(since "$T0")초 뒤"
 
 echo; echo "== 결과"
-python3 - "$DRILL_FLOW_STATE/log" "$T0" <<'PY' | tee -a "$OUT"
-import collections
-import sys
-
-path, t0 = sys.argv[1], float(sys.argv[2])
-rows = [line.split() for line in open(path, encoding="utf-8")]
-rows = sorted((int(row[1]) / 1e9 - t0, int(row[2]) / 1e9 - t0, int(row[3])) for row in rows if len(row) == 5)
-ok = lambda code: code in (200, 202)
-failed = [row for row in rows if row[1] > 0 and not ok(row[2])]
-if not failed:
-    print("실패한 접수 없음")
-else:
-    before = max((answered for _, answered, code in rows if ok(code) and answered < failed[0][1]), default=0)
-    after = min((answered for sent, answered, code in rows if ok(code) and sent > failed[-1][0]), default=None)
-    print(f"첫 실패 직전 접수: 사고 {before:.1f}초 뒤")
-    if after is None:
-        print("그 뒤로 접수된 주문 없음")
-    else:
-        middle = sum(1 for _, answered, code in rows if ok(code) and before < answered < after)
-        print(f"마지막 실패 뒤 첫 접수: 사고 {after:.1f}초 뒤")
-        print(f"접수가 온전하지 않던 시간: {after - before:.1f}초 (그사이 실패 {len(failed)}건, 접수 {middle}건)")
-    codes = collections.Counter("응답 없음" if code == 0 else f"HTTP {code}" for _, _, code in failed)
-    print("실패한 응답: " + ", ".join(f"{name} {count}건" for name, count in codes.most_common()))
-PY
+python3 drill-tools.py orders "$DRILL_FLOW_STATE/log" "$T0" | tee -a "$OUT"
 flow report "$N0" 2>&1 | tee -a "$OUT" || true
-log "AWS가 남긴 기록 (한국 시간):"
-events | python3 -c '
-import datetime, sys
-for line in sys.stdin:
-    when, _, message = line.rstrip("\n").partition("\t")
-    if message:
-        seen = datetime.datetime.fromisoformat(when.replace("Z", "+00:00"))
-        print(f"  {seen.astimezone():%H:%M:%S} (사고 {seen.timestamp() - float(sys.argv[1]):+.0f}초) {message}")
-' "$T0" | tee -a "$OUT"
+if [ "$MODE" != node ]; then
+  log "RDS가 남긴 기록:"
+  events | python3 drill-tools.py events "$T0" | tee -a "$OUT"
+fi
 flow watch 150 | tee -a "$OUT"
 echo; echo "기록: drills/$(basename "$OUT")"

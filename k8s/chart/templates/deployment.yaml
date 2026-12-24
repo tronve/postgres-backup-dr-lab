@@ -20,6 +20,11 @@ spec:
       # 끌 때 preStop(최대 약 30초)과 DrimFlow가 돌던 블록을 기다리는 시간(최대 35초)을 더한 것보다 길어야 강제로 끊기지 않는다
       terminationGracePeriodSeconds: 75
       automountServiceAccountToken: false
+      {{- with .Values.nodeDownSeconds }}
+      tolerations:
+        - {key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute, tolerationSeconds: {{ . }}}
+        - {key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute, tolerationSeconds: {{ . }}}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
