@@ -13,3 +13,4 @@ offsite/.terraform/
 ci/rendered/
 aws/.terraform/
 *.tfvars
+aws/ecr/.terraform/

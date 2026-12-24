@@ -1,0 +1,34 @@
+resource "aws_db_subnet_group" "main" {
+  name       = "orders"
+  subnet_ids = [aws_subnet.db_a.id, aws_subnet.db_b.id]
+}
+
+resource "aws_security_group" "db" {
+  name        = "orders-db"
+  description = "Orders DB"
+  vpc_id      = aws_vpc.main.id
+
+  tags = { Name = "orders-db" }
+}
+
+resource "aws_db_instance" "main" {
+  identifier     = "orders"
+  engine         = "postgres"
+  engine_version = "17"
+  instance_class = "db.t4g.micro"
+
+  allocated_storage = 20
+  storage_type      = "gp3"
+  storage_encrypted = true
+
+  db_name                     = "drimflow"
+  username                    = "drimflow"
+  manage_master_user_password = true
+
+  multi_az               = true
+  publicly_accessible    = false
+  db_subnet_group_name   = aws_db_subnet_group.main.name
+  vpc_security_group_ids = [aws_security_group.db.id]
+
+  skip_final_snapshot = true
+}
