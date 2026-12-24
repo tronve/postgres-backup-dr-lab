@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# drill-flow가 부르는 psql. DB는 클러스터 안에서만 닿으므로 dbtools의 psql 파드에서 대신 실행한다.
+# 앱 계정의 비밀번호(APP_DB_PASSWORD)는 drill.sh가 넘겨주고, 파드에는 남지 않는다.
+printf '%s\n' "$APP_DB_PASSWORD" | kubectl --context orders-aws -n dbtools exec -i psql -- \
+  sh -c 'IFS= read -r PGPASSWORD; export PGPASSWORD PGCONNECT_TIMEOUT=3; exec psql -U drimflow "$@"' psql "$@"

@@ -70,7 +70,15 @@ for _ in $(seq 60); do k -n drimflow get deployment drimflow-demo >/dev/null 2>&
 k -n drimflow rollout status deployment/drimflow-demo --timeout=300s
 
 step "6/7 로드 밸런서로 앱에 닿는지"
-for _ in $(seq 60); do curl -fsS -m 3 -o /dev/null "$URL/wf/api/system" 2>/dev/null && break; sleep 3; done
+# 다섯 번 연속으로 성공해야 넘어간다. 로드 밸런서가 앱이 있는 서버를 알아보기 전에는 앱이 없는 서버로도 보내
+# 한 번 성공한 다음에도 끊길 수 있다.
+ok=0
+for _ in $(seq 60); do
+  if curl -fsS -m 3 -o /dev/null "$URL/wf/api/system" 2>/dev/null; then ok=$((ok + 1)); else ok=0; fi
+  [ "$ok" -ge 5 ] && break
+  sleep 1
+done
+[ "$ok" -ge 5 ] || { echo "앱에 안정적으로 닿지 않습니다. 잠시 뒤 다시 실행하거나 로드 밸런서의 대상 상태를 확인하세요"; exit 1; }
 curl -fsS -m 5 "$URL/wf/api/system"; echo
 
 step "7/7 주문 흐름 넣기"
