@@ -11,3 +11,5 @@ offsite/.terraform/
 *.tfstate
 *.tfstate.*
 ci/rendered/
+aws/.terraform/
+*.tfvars
