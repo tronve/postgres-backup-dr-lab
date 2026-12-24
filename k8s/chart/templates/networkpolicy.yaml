@@ -13,7 +13,7 @@ spec:
   ingress:
     - from:
         {{- range .Values.allowFrom }}
-        - ipBlock: {cidr: {{ . }}/32}
+        - ipBlock: {cidr: {{ . }}{{ if not (contains "/" .) }}/32{{ end }}}
         {{- end }}
       ports:
         - {protocol: TCP, port: http}

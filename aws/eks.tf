@@ -71,6 +71,15 @@ resource "aws_eks_cluster" "main" {
   depends_on = [aws_iam_role_policy_attachment.cluster]
 }
 
+# 네트워크 규칙(NetworkPolicy)을 실제로 지키게 한다. EKS는 이 설정을 켜지 않으면 규칙을 받아만 두고 막지 않는다
+resource "aws_eks_addon" "vpc_cni" {
+  cluster_name                = aws_eks_cluster.main.name
+  addon_name                  = "vpc-cni"
+  configuration_values        = jsonencode({ enableNetworkPolicy = "true" })
+  resolve_conflicts_on_create = "OVERWRITE"
+  resolve_conflicts_on_update = "OVERWRITE"
+}
+
 # ---------- 앱 서버 2대 ----------
 resource "aws_eks_node_group" "app" {
   cluster_name    = aws_eks_cluster.main.name
@@ -87,6 +96,7 @@ resource "aws_eks_node_group" "app" {
   }
 
   depends_on = [
+    aws_eks_addon.vpc_cni,
     aws_iam_role_policy_attachment.node,
     aws_route_table_association.app_a,
     aws_route_table_association.app_b,

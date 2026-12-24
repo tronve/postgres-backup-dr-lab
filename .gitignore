@@ -14,3 +14,5 @@ ci/rendered/
 aws/.terraform/
 *.tfvars
 aws/ecr/.terraform/
+# DrimFlow의 흐름 파일이라 올리지 않는다
+aws/order-demo.json

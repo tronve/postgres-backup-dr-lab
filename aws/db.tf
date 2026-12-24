@@ -21,8 +21,9 @@ resource "aws_db_instance" "main" {
   storage_type      = "gp3"
   storage_encrypted = true
 
+  # 관리자 계정. 앱은 이 계정을 쓰지 않고, deploy.sh가 만드는 drimflow 계정으로 접속한다
   db_name                     = "drimflow"
-  username                    = "drimflow"
+  username                    = "orders_admin"
   manage_master_user_password = true
 
   multi_az               = true

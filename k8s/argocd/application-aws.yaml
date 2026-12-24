@@ -1,0 +1,37 @@
+# AWS 클러스터의 ArgoCD가 할 일: 이 저장소 main의 k8s/chart를 values-aws.yaml과 함께 배포한다.
+# __로 감싼 두 곳은 aws/deploy.sh가 실제 주소로 바꿔 넣는다 (공개 저장소에 적지 않으려고).
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: lab
+  namespace: argocd
+spec:
+  description: 이 저장소의 앱을 drimflow 네임스페이스에만 배포할 수 있다
+  sourceRepos: [https://github.com/tronve/postgres-backup-dr-lab.git]
+  destinations:
+    - {server: https://kubernetes.default.svc, namespace: drimflow}
+  clusterResourceWhitelist: []   # 클러스터 전체에 영향을 주는 것은 만들 수 없다
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: drimflow-demo
+  namespace: argocd
+spec:
+  project: lab
+  source:
+    repoURL: https://github.com/tronve/postgres-backup-dr-lab.git
+    targetRevision: main
+    path: k8s/chart
+    helm:
+      valueFiles: [values-aws.yaml]
+      parameters:
+        - {name: image.repository, value: "__IMAGE_REPOSITORY__"}
+        - {name: db.host, value: "__DB_HOST__"}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: drimflow
+  syncPolicy:
+    automated:
+      prune: true      # Git에서 지운 것은 클러스터에서도 지운다
+      selfHeal: true   # 손으로 바꾼 것은 Git의 상태로 되돌린다

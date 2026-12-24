@@ -263,6 +263,23 @@ ssh -t -L 8443:localhost:8443 tronve@192.168.64.17 sudo k3s kubectl -n argocd po
 
 끝나면 k8s1을 끄고 app1의 앱을 다시 켭니다: `ansible app -b -m systemd -a "name=drimflow state=started"`
 
+## AWS에 올리기
+
+같은 앱을 서울 리전의 가용 영역 두 곳에 배포합니다. 켜져 있는 동안 시간당 약 0.41달러가 나가므로 쓸 때만 켜고 끝나면 지웁니다. `aws/ecr`(이미지 저장소)만 켜 둡니다.
+
+준비: `aws login --profile deploy`, `kubectl`, 비공개 저장소(ECR)에 올린 이미지, DrimFlow의 흐름 파일 `aws/order-demo.json`(Git에는 없음). 앱에는 로그인이 없으므로 로드 밸런서는 내 IP만 받습니다. IP가 바뀌면 첫 줄부터 다시 합니다.
+
+```bash
+cd aws
+echo "my_ip = \"$(curl -4s https://checkip.amazonaws.com)/32\"" > terraform.tfvars
+terraform apply     # 네트워크, DB, 클러스터, 로드 밸런서 (약 20분)
+./deploy.sh         # DB 계정, ArgoCD, 앱, 주문 흐름
+terraform destroy   # 끝나면 모두 지우기
+./leftovers.sh      # 돈이 나가는 것이 남았는지 확인 (모두 0)
+```
+
+앱의 버전은 `k8s/chart/values-aws.yaml`의 `image.tag`를 바꾼 커밋을 올려 바꿉니다.
+
 ## 예전 순서
 
 손으로 하던 예전 순서는 태그 `drill-1-manual`의 README에 있습니다.

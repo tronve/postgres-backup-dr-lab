@@ -2,6 +2,7 @@
 image:
   repository: localhost/drimflow-demo   # k8s1에서 만들어 그 자리에 둔 이미지. 밖에서 받아 오지 않는다
   tag: 1.4.0
+  pullPolicy: Never   # 비공개 이미지라 이 서버에 있는 것만 쓴다. 없으면 바로 실패해 알 수 있다
 
 # DrimFlow는 같은 DB에 한 대만 실행할 수 있다 (둘째부터는 503을 주며 기다림). 그래서 1이다.
 replicas: 1
@@ -15,7 +16,8 @@ readiness: engine
 drain: true
 
 nodePort: 30080
-# 앱에 닿을 수 있는 주소. 앱의 API에는 로그인이 없으므로 좁게 둔다
+servicePort: 80   # 클러스터 안에서 부르는 포트
+# 앱에 닿을 수 있는 주소. 앱의 API에는 로그인이 없으므로 좁게 둔다. 10.0.0.0/24처럼 범위로도 적을 수 있다
 allowFrom:
   - 192.168.64.13   # app1. 훈련용 주문을 넣는 곳
   - 192.168.64.1    # Mac
