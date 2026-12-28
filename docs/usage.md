@@ -54,6 +54,12 @@
 | `k8s.yml`, `k8s/inventory.ini` | 앱을 Kubernetes에 올릴 서버 k8s1 구성. k3s, 앱 이미지, DB 비밀번호, ArgoCD. 필요할 때만 켜는 서버라 목록을 따로 둠 ([아래](#kubernetes에-올리기)) |
 | `k8s/chart/` | 앱의 Helm 차트. 배포할 버전은 `values.yaml`의 `image.tag` |
 | `k8s/argocd/application.yaml` | ArgoCD가 이 저장소 `main`의 `k8s/chart`를 k8s1에 그대로 맞추게 하는 설정 |
+| `aws/*.tf`, `aws/ecr/` | AWS의 네트워크, 클러스터, DB, 로드 밸런서, 기록 (Terraform). 이미지 저장소는 따로 두어 나머지를 지워도 남음 ([아래](#aws에-올리기)) |
+| `aws/deploy.sh`, `k8s/chart/values-aws.yaml` | 켜 둔 AWS에 DB 계정, ArgoCD, 앱, 주문 흐름을 올림. 중간에 멈추면 다시 실행해도 됨 |
+| `aws/drill.sh` | AWS에서 DB(`db`), 앱 서버(`node`), 가용 영역(`az`)을 멈추고 주문이 이어지는지 재기 |
+| `aws/breach.sh`, `aws/db-only-app.yaml` | 앱 하나가 뚫렸다고 보고 8가지를 해 보기, 다른 네임스페이스가 DB로 나가지 못하게 막는 규칙 |
+| `aws/rotate-db-password.sh` | AWS에서 앱의 DB 비밀번호를 바꾸고 옛 비밀번호가 거절되는지 확인 |
+| `aws/leftovers.sh` | `terraform destroy` 뒤에 돈이 나가는 것이 남았는지 세기 |
 | `k8s-rollout-drill.sh` | 주문을 넣으면서 커밋으로 버전을 올리거나 되돌리는 훈련 |
 | `drills/` | 훈련 기록. 한 번 실행할 때마다 구간별 시간과 확인 결과가 파일 하나로 남음 |
 
@@ -274,6 +280,11 @@ cd aws
 echo "my_ip = \"$(curl -4s https://checkip.amazonaws.com)/32\"" > terraform.tfvars
 terraform apply     # 네트워크, DB, 클러스터, 로드 밸런서 (약 20분)
 ./deploy.sh         # DB 계정, ArgoCD, 앱, 주문 흐름
+
+./drill.sh db       # DB를 대기 쪽으로 넘기기 (node: 앱 서버 끄기, az: 가용 영역 한 곳 끊기)
+./breach.sh         # 앱 하나가 뚫렸다고 보고 어디까지 닿는지
+./rotate-db-password.sh   # DB 비밀번호 바꾸기 (앱이 다시 켜지는 1분쯤 주문을 받지 못함)
+
 terraform destroy   # 끝나면 모두 지우기
 ./leftovers.sh      # 돈이 나가는 것이 남았는지 확인 (모두 0)
 ```
