@@ -1,0 +1,41 @@
+AWS 훈련 az, 시작 2026-12-28 11:22:06, 절차 버전 ae05d57
+앱 1.4.1-SNAPSHOT, 앱이 있는 영역 ap-northeast-2a, 일하는 DB의 영역 ap-northeast-2a
+서버가 응답하지 않을 때 앱을 옮기기까지: 30초
+주소 안내(CoreDNS)가 있는 영역: ap-northeast-2c ap-northeast-2a
+사고 직전 주문 번호: 234
+사고 +3.4초: ap-northeast-2a 네트워크 차단
+사고 +4.4초: ap-northeast-2a 앱 서버 전원 끄기 명령
+사고 +5.5초: DB를 대기 쪽으로 넘기라고 명령
+사고 +9.7초: 서버: 2a(사고 난 서버) 정상, 2c 정상 / 앱: 2a(사고 난 서버) 응답 없음
+사고 +43.0초: DB가 넘어감
+사고 +55.6초: 서버: 2a(사고 난 서버) 응답 없음, 2c 정상 / 앱: 2a(사고 난 서버) 응답 없음
+사고 +83.2초: 서버: 2a(사고 난 서버) 응답 없음, 2c 정상 / 앱: 2a(사고 난 서버) 정리 중, 2c 준비 중(ContainerCreating)
+사고 +87.3초: 서버: 2a(사고 난 서버) 응답 없음, 2c 정상 / 앱: 2a(사고 난 서버) 정리 중, 2c 켜지는 중
+사고 +209.6초: 서버: 2a(사고 난 서버) 응답 없음, 2c 정상 / 앱: 2a(사고 난 서버) 정리 중, 2c 켜지는 중, 다시 켜짐 1번
+사고 +336.6초: 서버: 2a(사고 난 서버) 응답 없음, 2c 정상 / 앱: 2a(사고 난 서버) 정리 중, 2c 켜지는 중, 다시 켜짐 2번
+사고 +462.6초: 서버: 2a(사고 난 서버) 응답 없음, 2c 정상 / 앱: 2a(사고 난 서버) 정리 중, 2c 준비 중(CrashLoopBackOff), 다시 켜짐 2번
+사고 +486.3초: 서버: 2a(사고 난 서버) 응답 없음, 2c 정상 / 앱: 2a(사고 난 서버) 정리 중, 2c 켜지는 중, 다시 켜짐 3번
+사고 +613.5초: 서버: 2a(사고 난 서버) 응답 없음, 2c 정상 / 앱: 2a(사고 난 서버) 정리 중, 2c 켜지는 중, 다시 켜짐 4번
+사고 +739.7초: 서버: 2a(사고 난 서버) 응답 없음, 2c 정상 / 앱: 2a(사고 난 서버) 정리 중, 2c 준비 중(CrashLoopBackOff), 다시 켜짐 4번
+사고 +818.8초: 서버: 2a(사고 난 서버) 응답 없음, 2c 정상 / 앱: 2a(사고 난 서버) 정리 중, 2c 켜지는 중, 다시 켜짐 5번
+900초 안에 돌아오지 않음
+주문 멈춤: 사고 931.8초 뒤
+첫 실패 직전 접수: 사고 3.3초 뒤
+그 뒤로 온전히 접수된 때 없음
+실패한 응답: 응답 없음 715건, HTTP 502 575건
+psql: error: connection to server at "orders.cpw2kmsw0eip.ap-northeast-2.rds.amazonaws.com" (10.0.2.243), port 5432 failed: timeout expired
+command terminated with exit code 2
+psql: error: connection to server at "orders.cpw2kmsw0eip.ap-northeast-2.rds.amazonaws.com" (10.0.2.243), port 5432 failed: timeout expired
+command terminated with exit code 2
+부하: 실행 20261228-022209, 보낸 주문 1584, 접수 285, 접수 실패 1299
+사고 직전 주문 번호: 234 (이 번호 뒤에서 흔들린 접수를 찾음)
+사고 전 초당 주문: 약 11.0건, 접수 응답 시간 평균 36.1ms
+접수 재개: 사고 뒤 접수된 주문 없음
+DB에 물어보지 못했습니다
+RDS가 남긴 기록:
+  사고 +13초 (11:22:43) Multi-AZ instance failover started. 
+  사고 +30초 (11:22:59) DB instance restarted
+  사고 +43초 (11:23:13) Multi-AZ instance failover completed
+  사고 +43초 (11:23:13) The user requested a failover of the DB instance.
+150초 동안 RUNNING이 남아 있음: None건
+무효: DB가 2c에 있었는데 RDS의 옛 영역 값을 믿고 2a를 끊어, DB를 끊긴 영역으로 넘긴 회차
