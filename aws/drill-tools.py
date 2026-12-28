@@ -4,6 +4,7 @@
   drill-tools.py orders <drill-flow 기록> <사고 시각>   접수가 끊긴 구간과 실패 종류
   drill-tools.py events <사고 시각>                    RDS가 남긴 기록을 사고 뒤 몇 초인지로 바꿈 (표준 입력)
   drill-tools.py state <서버 json> <파드 json> <사고 난 서버>   서버와 앱의 지금 상태 한 줄. 앱이 다른 서버에서 준비됐으면 앞에 +
+  drill-tools.py denied <서버의 네트워크 규칙 로그> <시작 시각(밀리초)> <보낸 쪽 주소...>   그 주소에서 나가다 막힌 접속 수
 """
 import collections
 import datetime
@@ -78,6 +79,20 @@ def state(nodes_path, pods_path, broken):
     print(("+" if moved else "-") + f"서버: {', '.join(servers)} / 앱: {', '.join(apps) or '없음'}")
 
 
+def denied(path, start, *addresses):
+    count = 0
+    with open(path, encoding="utf-8", errors="replace") as log:
+        for line in log:
+            try:
+                row = json.loads(line)
+                when = datetime.datetime.fromisoformat((row.get("ts") or row["timestamp"]).replace("Z", "+00:00"))
+            except (ValueError, KeyError, AttributeError):
+                continue
+            late = when.timestamp() * 1000 >= int(start)
+            count += late and row.get("Verdict") == "DENY" and row.get("Src IP") in addresses
+    print(count)
+
+
 if __name__ == "__main__":
     command, args = sys.argv[1], sys.argv[2:]
     if command == "orders":
@@ -86,5 +101,7 @@ if __name__ == "__main__":
         events(float(args[0]))
     elif command == "state":
         state(*args)
+    elif command == "denied":
+        denied(*args)
     else:
         sys.exit(__doc__)
