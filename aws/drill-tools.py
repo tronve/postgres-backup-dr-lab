@@ -45,6 +45,14 @@ def ready(item):
     return any(c["type"] == "Ready" and c["status"] == "True" for c in item["status"].get("conditions", []))
 
 
+def phase(pod):
+    """준비되지 않은 앱이 어디까지 갔는지: 이미지를 받는 중인지, 켜지는 중인지, 켜졌는데 주문을 못 받는지"""
+    app = (pod["status"].get("containerStatuses") or [{}])[0]
+    waiting = app.get("state", {}).get("waiting", {}).get("reason")
+    word = f"준비 중({waiting})" if waiting else "켜졌지만 주문은 못 받음" if app.get("started") else "켜지는 중"
+    return word + (f", 다시 켜짐 {app['restartCount']}번" if app.get("restartCount") else "")
+
+
 def state(nodes_path, pods_path, broken):
     with open(nodes_path, encoding="utf-8") as file:
         nodes = json.load(file)["items"]
@@ -65,7 +73,7 @@ def state(nodes_path, pods_path, broken):
             word = "주문 받음"
             moved = moved or (name != broken)
         else:
-            word = "준비 안 됨"
+            word = "응답 없음" if name == broken else phase(pod)
         apps.append(f"{place(name)} {word}")
     print(("+" if moved else "-") + f"서버: {', '.join(servers)} / 앱: {', '.join(apps) or '없음'}")
 

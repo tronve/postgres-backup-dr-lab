@@ -16,3 +16,5 @@ aws/.terraform/
 aws/ecr/.terraform/
 # DrimFlow의 흐름 파일이라 올리지 않는다
 aws/order-demo.json
+# 장애 실험의 앱 로그. 계정과 주소가 들어 있을 수 있다
+drills/debug/

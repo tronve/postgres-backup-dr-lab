@@ -11,7 +11,7 @@ count() {
 count "클러스터 (EKS)"          'clusters'                       eks list-clusters
 count "서버 (EC2)"              'Reservations[].Instances[]'     ec2 describe-instances --filters Name=instance-state-name,Values=pending,running,stopping,stopped
 count "DB (RDS)"                'DBInstances'                    rds describe-db-instances
-count "DB 백업 (스냅숏)"        'DBSnapshots'                    rds describe-db-snapshots
+count "DB 백업 (스냅숏)"        "DBSnapshots[?DBInstanceIdentifier=='orders']" rds describe-db-snapshots   # 다른 DB의 백업은 세지 않는다
 count "로드 밸런서"             'LoadBalancers'                  elbv2 describe-load-balancers
 count "NAT 게이트웨이"          'NatGateways'                    ec2 describe-nat-gateways --filter Name=state,Values=pending,available,deleting
 count "공인 IP"                 'Addresses'                      ec2 describe-addresses
