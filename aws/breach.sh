@@ -85,7 +85,7 @@ if [ "$KEPT" != 0 ]; then
 fi
 DENIED=0
 for node in $(k get nodes -o jsonpath='{.items[*].metadata.name}'); do
-  k get --raw "/api/v1/nodes/$node/proxy/logs/aws-routed-eni/network-policy-agent.log" > "$tmp/agent" 2>/dev/null || continue
+  k get --raw "/api/v1/nodes/$node/proxy/logs/aws-routed-eni/network-policy-agent.log" > "$tmp/agent" 2>/dev/null || { log "네트워크 규칙 기록을 못 읽은 서버: $node"; continue; }
   DENIED=$((DENIED + $(python3 drill-tools.py denied "$tmp/agent" "$STARTED" "$APP_IP" "$VISITOR_IP")))
 done
 [ "$KEPT" != 0 ] || log "클러스터와 DB의 기록을 모으는 곳이 아직 없음"

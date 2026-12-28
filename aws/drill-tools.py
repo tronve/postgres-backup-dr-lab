@@ -9,6 +9,7 @@
 import collections
 import datetime
 import json
+import re
 import sys
 
 
@@ -79,6 +80,10 @@ def state(nodes_path, pods_path, broken):
     print(("+" if moved else "-") + f"서버: {', '.join(servers)} / 앱: {', '.join(apps) or '없음'}")
 
 
+# 네트워크 규칙 로그는 버전마다 모양이 다르다. 새 버전은 주소와 판정을 msg 한 줄에 글로 적는다
+FLOW = re.compile(r"Src IP: (\S+) .* Verdict:? DENY\b")
+
+
 def denied(path, start, *addresses):
     count = 0
     with open(path, encoding="utf-8", errors="replace") as log:
@@ -88,8 +93,9 @@ def denied(path, start, *addresses):
                 when = datetime.datetime.fromisoformat((row.get("ts") or row["timestamp"]).replace("Z", "+00:00"))
             except (ValueError, KeyError, AttributeError):
                 continue
-            late = when.timestamp() * 1000 >= int(start)
-            count += late and row.get("Verdict") == "DENY" and row.get("Src IP") in addresses
+            flow = FLOW.search(str(row.get("msg")))
+            source = flow[1] if flow else row.get("Src IP") if row.get("Verdict") == "DENY" else None
+            count += when.timestamp() * 1000 >= int(start) and source in addresses
     print(count)
 
 
