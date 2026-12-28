@@ -8,6 +8,7 @@ image:
 allowFrom:
   - 10.0.0.0/24
   - 10.0.1.0/24
+nodeDownSeconds: 30   # 서버가 꺼지면 30초 뒤에 앱을 다른 서버로 옮긴다
 servicePort: 8080   # EKS의 네트워크 규칙은 서비스와 컨테이너의 포트가 같아야 한다
 
 db:
@@ -15,4 +16,9 @@ db:
   # DB를 기다리는 시간의 한도(초): 연결할 때 5초, 답을 받을 때 20초.
   # RDS가 다른 가용 영역으로 넘어가면 주소의 IP가 바뀌고 옛 DB는 연결을 끊는다는 말 없이 사라진다. 한도가 없으면
   # 그때 답을 기다리던 연결이 영원히 돌아오지 않아, 전환을 두 번 겪고 연결 10개가 모두 막혔다 (drills/20261224-155543-aws-db.log)
-  params: connectTimeout=5&socketTimeout=20
+  # options는 앱의 서버가 전원째 꺼졌을 때 DB가 1분쯤 뒤에 알아채고 남은 연결을 정리하게 한다. RDS 기본값은 6분이고,
+  # 그동안 처리하다 만 주문이 재고 줄을 잠그고 있으면 새로 켜진 앱의 주문이 실패한다
+  params: connectTimeout=5&socketTimeout=20&options=-c%20tcp_keepalives_idle=30%20-c%20tcp_keepalives_interval=10%20-c%20tcp_keepalives_count=3
+  # 켜질 때 DB에 닿지 않으면 꺼지지 않고 2분까지 기다린다. 꺼지면 Kubernetes가 다시 켜는 간격을 10초, 20초, 40초로 늘려서
+  # DB가 돌아온 뒤에도 앱이 한참 쉬게 된다 (drills/20261228-103854-aws-node.log). startupProbe의 3분보다 짧아야 한다
+  waitSeconds: 120

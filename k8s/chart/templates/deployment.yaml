@@ -42,6 +42,9 @@ spec:
             - name: DB_PASSWORD
               valueFrom:
                 secretKeyRef: {name: {{ .Values.db.passwordSecret }}, key: password}
+            {{- with .Values.db.waitSeconds }}
+            - {name: SPRING_DATASOURCE_HIKARI_INITIALIZATIONFAILTIMEOUT, value: "{{ . }}000"}
+            {{- end }}
           # 켜지는 동안은 아래 두 검사를 미룬다 (최대 3분)
           startupProbe:
             tcpSocket: {port: http}

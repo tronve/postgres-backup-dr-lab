@@ -103,6 +103,43 @@ resource "aws_eks_node_group" "app" {
   ]
 }
 
+# 클러스터 안의 주소 안내(CoreDNS) 2개를 반드시 서로 다른 서버에 둔다. EKS가 처음 넣어 주는 설정은 "되도록 다르게"라서,
+# 먼저 켜진 서버 한 대에 둘 다 놓일 수 있다. 그 서버가 꺼지면 새로 켜진 앱도 DB의 주소를 찾지 못해 계속 죽는다 (drills/20261228-103854-aws-node.log)
+resource "aws_eks_addon" "coredns" {
+  cluster_name = aws_eks_cluster.main.name
+  addon_name   = "coredns"
+
+  configuration_values = jsonencode({
+    affinity = {
+      podAntiAffinity = {
+        requiredDuringSchedulingIgnoredDuringExecution = [{
+          labelSelector = { matchLabels = { "k8s-app" = "kube-dns" } }
+          topologyKey   = "kubernetes.io/hostname"
+        }]
+        # 서버가 다르면 되도록 가용 영역도 다르게
+        preferredDuringSchedulingIgnoredDuringExecution = [{
+          weight = 100
+          podAffinityTerm = {
+            labelSelector = { matchLabels = { "k8s-app" = "kube-dns" } }
+            topologyKey   = "topology.kubernetes.io/zone"
+          }
+        }]
+      }
+    }
+    # 꺼진 서버에 있던 것은 30초 뒤에 다른 서버로 옮긴다 (기본값 300초). 나머지 두 줄은 원래 있던 설정이다
+    tolerations = [
+      { key = "node.kubernetes.io/not-ready", operator = "Exists", effect = "NoExecute", tolerationSeconds = 30 },
+      { key = "node.kubernetes.io/unreachable", operator = "Exists", effect = "NoExecute", tolerationSeconds = 30 },
+      { key = "CriticalAddonsOnly", operator = "Exists" },
+      { key = "node-role.kubernetes.io/control-plane", effect = "NoSchedule" },
+    ]
+  })
+  resolve_conflicts_on_create = "OVERWRITE"
+  resolve_conflicts_on_update = "OVERWRITE"
+
+  depends_on = [aws_eks_node_group.app]
+}
+
 # ---------- DB 문지기 명단: 앱 서버만 ----------
 resource "aws_vpc_security_group_ingress_rule" "db_from_app" {
   security_group_id            = aws_security_group.db.id

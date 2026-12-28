@@ -51,6 +51,7 @@ debug() {
   pod=$(k -n drimflow get pod -l app.kubernetes.io/name=drimflow-demo --sort-by=.metadata.creationTimestamp -o name | tail -n 1)
   echo "== 파드"; k -n drimflow get pods -o wide
   echo "== 클러스터 기록"; k -n drimflow get events --sort-by=.lastTimestamp
+  echo "== 주소 안내(CoreDNS)"; k -n kube-system get pods -l k8s-app=kube-dns -o wide; k -n kube-system get events --sort-by=.lastTimestamp | grep -i coredns
   echo "== DB의 끊긴 연결 확인 설정"; "$PWD/bin/psql" -XAt -c "select name, setting, reset_val from pg_settings where name like 'tcp_%'"
   echo "== 다시 켜지기 전 앱 로그"; k -n drimflow logs "$pod" --previous
   echo "== 앱 로그"; k -n drimflow logs "$pod"
@@ -75,12 +76,25 @@ finish() {
 trap finish EXIT
 
 # ---------- 준비: 앞 실험의 뒷정리가 끝나고 모두 정상인지 ----------
+# 앞 실험에서 끈 서버는 한동안 명단에 남고, 거기 있던 앱도 "정리 중"으로 남는다. 새 앱과 헷갈리지 않게 명단에서 지운다
+forget_stopped() {
+  local node instance
+  for node in $(k get nodes --no-headers | awk '$2 ~ /^NotReady/ {print $1}'); do
+    instance=$(k get node "$node" -o jsonpath='{.spec.providerID}')
+    case "$(aws ec2 describe-instances --instance-ids "${instance##*/}" --query 'Reservations[0].Instances[0].State.Name' --output text)" in
+      stopping|stopped|shutting-down|terminated) echo "앞 실험에서 끈 서버를 명단에서 지움"; k delete node "$node" > /dev/null ;;
+    esac
+  done
+}
 for _ in $(seq 90); do
+  forget_stopped
   STATUS=$(db DBInstanceStatus) NODES=$(ready_nodes)
-  [ "$STATUS" = available ] && [ "$NODES" -ge 2 ] && break
-  echo "준비를 기다림 (DB $STATUS, 정상인 서버 ${NODES}대)"; sleep 10
+  APPS=$(k -n drimflow get pods -l app.kubernetes.io/name=drimflow-demo --no-headers | wc -l | tr -d ' ')
+  READY=no; [ "$STATUS" = available ] && [ "$NODES" -ge 2 ] && [ "$APPS" = 1 ] && READY=yes && break
+  echo "준비를 기다림 (DB $STATUS, 정상인 서버 ${NODES}대, 앱 ${APPS}개)"; sleep 10
 done
-[ "$STATUS" = available ] && [ "$NODES" -ge 2 ] && [ "$(db MultiAZ)" = True ] || { echo "DB나 서버가 준비되지 않았습니다"; exit 1; }
+[ "$READY" = yes ] && [ "$(db MultiAZ)" = True ] || { echo "DB나 서버가 준비되지 않았습니다"; exit 1; }
+k -n kube-system rollout status deployment/coredns --timeout=180s > /dev/null
 k -n drimflow rollout status deployment/drimflow-demo --timeout=180s > /dev/null
 
 NODE=$(app_pod spec.nodeName)
@@ -113,8 +127,8 @@ if [ "$MODE" = az ]; then
   SUBNETS=$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$VPC" "Name=availability-zone,Values=$ZONE" --query 'Subnets[].SubnetId' --output text)
   OPEN_ACL=$(aws ec2 describe-network-acls --filters "Name=vpc-id,Values=$VPC" Name=default,Values=true --query 'NetworkAcls[0].NetworkAclId' --output text)
 fi
-for _ in $(seq 20); do curl -fsS -m 3 -o /dev/null "$URL/wf/api/system" 2>/dev/null && READY=yes && break; sleep 3; done
-[ "${READY:-}" = yes ] || { echo "앱에 닿지 않습니다. 집 IP가 바뀌었으면 terraform.tfvars부터 다시 만드세요"; exit 1; }
+for _ in $(seq 20); do curl -fsS -m 3 -o /dev/null "$URL/wf/api/system" 2>/dev/null && REACHED=yes && break; sleep 3; done
+[ "${REACHED:-}" = yes ] || { echo "앱에 닿지 않습니다. 집 IP가 바뀌었으면 terraform.tfvars부터 다시 만드세요"; exit 1; }
 
 mkdir -p ../drills "$DRILL_FLOW_STATE"
 rm -f "$DRILL_FLOW_STATE/log"
@@ -123,6 +137,8 @@ log() { echo "$*" | tee -a "$OUT"; }
 log "AWS 훈련 $MODE, 시작 $(date '+%Y-%m-%d %H:%M:%S'), 절차 버전 $(git rev-parse --short HEAD)"
 log "앱 $(k -n drimflow get deployment drimflow-demo -o jsonpath='{.spec.template.metadata.labels.app\.kubernetes\.io/version}'), 앱이 있는 영역 $(zone_of "$NODE"), 일하는 DB의 영역 $(db AvailabilityZone)"
 log "서버가 응답하지 않을 때 앱을 옮기기까지: $(app_pod 'spec.tolerations[?(@.key=="node.kubernetes.io/unreachable")].tolerationSeconds')초"
+
+log "주소 안내(CoreDNS)가 있는 영역: $(for n in $(k -n kube-system get pods -l k8s-app=kube-dns -o jsonpath='{.items[*].spec.nodeName}'); do zone_of "$n"; echo; done | xargs)"
 
 echo; echo "== 주문 넣기 시작 (${WARM}초 뒤 사고)"
 PATH="$PWD/bin:$PATH" python3 ../roles/drimflow_app/files/drill-flow _loop "$RATE" "$WORKERS" &
