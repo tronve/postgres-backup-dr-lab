@@ -70,6 +70,10 @@ spec:
           # 이전 버전은 그 주문을 이어 가지 않아(DrimFlow 규칙) 되돌린 뒤 RUNNING으로 멈춰 있다.
           # preStop에 sleep만 넣어서는 막히지 않는다. 남은 앱이 이것뿐이면 Kubernetes가 꺼지는 앱에도 요청을 계속 보낸다.
           lifecycle:
+            # 앞에서 남은 "끄는 중" 표시를 지운다. /tmp는 컨테이너가 다시 켜져도 파드가 살아 있는 동안 남는다. 켜지는 도중에
+            # Kubernetes가 앱을 껐다 켜면 표시가 남아, 멀쩡한 앱이 영영 요청을 받지 못했다 (drills/20261228-112206-aws-az.log)
+            postStart:
+              exec: {command: [rm, -f, /tmp/draining]}
             preStop:
               exec:
                 command:
