@@ -39,3 +39,4 @@ RDS가 남긴 기록:
   사고 +43초 (11:23:13) The user requested a failover of the DB instance.
 150초 동안 RUNNING이 남아 있음: None건
 무효: DB가 2c에 있었는데 RDS의 옛 영역 값을 믿고 2a를 끊어, DB를 끊긴 영역으로 넘긴 회차
+무효: DB가 2c에 있었는데 RDS의 옛 영역 값을 믿고 2a를 끊어, DB를 끊긴 영역으로 넘긴 회차

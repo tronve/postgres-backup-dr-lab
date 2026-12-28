@@ -36,6 +36,16 @@ export APP_DB_PASSWORD DRILL_FLOW_URL="$URL/wf" DRILL_FLOW_ENV=/dev/null
 export DRILL_FLOW_STATE="${TMPDIR:-/tmp}/drill-flow-aws"
 flow() { PATH="$PWD/bin:$PATH" python3 ../roles/drimflow_app/files/drill-flow "$@"; }
 
+# 지금 일하는 DB가 있는 영역. RDS가 알려 주는 값은 DB를 넘긴 뒤 한동안 옛 영역이라,
+# DB에 직접 접속해 받은 IP가 어느 서브넷인지로 본다 (main.tf의 db_a, db_b)
+db_zone() {
+  case "$("$PWD/bin/psql" -XAtc 'select host(inet_server_addr())')" in
+    10.0.2.*) echo ap-northeast-2a ;;
+    10.0.3.*) echo ap-northeast-2c ;;
+    *) echo "DB가 있는 영역을 알아내지 못했습니다" >&2; return 1 ;;
+  esac
+}
+
 # 꺼진 앱(주소 $APP_IP)이 DB에 남긴 연결과, DrimFlow의 실행 잠금(한 번에 한 앱만 실행)을 누가 쥐고 있는지
 left_behind() {
   "$PWD/bin/psql" -XAtq -c "
@@ -100,7 +110,7 @@ k -n drimflow rollout status deployment/drimflow-demo --timeout=180s > /dev/null
 NODE=$(app_pod spec.nodeName)
 if [ "$MODE" = az ]; then
   # 가장 나쁜 경우를 보려고 앱을 일하는 DB와 같은 영역에 둔다
-  ZONE=$(db AvailabilityZone)
+  ZONE=$(db_zone)
   if [ "$(zone_of "$NODE")" != "$ZONE" ]; then
     echo "앱을 DB가 있는 ${ZONE}로 옮김"
     k cordon "$NODE" > /dev/null
@@ -135,7 +145,7 @@ rm -f "$DRILL_FLOW_STATE/log"
 OUT="../drills/$(date +%Y%m%d-%H%M%S)-aws-$MODE.log"
 log() { echo "$*" | tee -a "$OUT"; }
 log "AWS 훈련 $MODE, 시작 $(date '+%Y-%m-%d %H:%M:%S'), 절차 버전 $(git rev-parse --short HEAD)"
-log "앱 $(k -n drimflow get deployment drimflow-demo -o jsonpath='{.spec.template.metadata.labels.app\.kubernetes\.io/version}'), 앱이 있는 영역 $(zone_of "$NODE"), 일하는 DB의 영역 $(db AvailabilityZone)"
+log "앱 $(k -n drimflow get deployment drimflow-demo -o jsonpath='{.spec.template.metadata.labels.app\.kubernetes\.io/version}'), 앱이 있는 영역 $(zone_of "$NODE"), 일하는 DB의 영역 $(db_zone)"
 log "서버가 응답하지 않을 때 앱을 옮기기까지: $(app_pod 'spec.tolerations[?(@.key=="node.kubernetes.io/unreachable")].tolerationSeconds')초"
 
 log "주소 안내(CoreDNS)가 있는 영역: $(for n in $(k -n kube-system get pods -l k8s-app=kube-dns -o jsonpath='{.items[*].spec.nodeName}'); do zone_of "$n"; echo; done | xargs)"
