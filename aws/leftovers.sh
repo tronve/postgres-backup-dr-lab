@@ -17,4 +17,5 @@ count "NAT 게이트웨이"          'NatGateways'                    ec2 descri
 count "공인 IP"                 'Addresses'                      ec2 describe-addresses
 count "디스크 (EBS)"            'Volumes'                        ec2 describe-volumes
 count "비밀번호 (Secrets)"      'SecretList'                     secretsmanager list-secrets
+count "로그 (CloudWatch)"       "logGroups[?contains(logGroupName, 'orders')]" logs describe-log-groups --log-group-name-prefix /aws/
 count "VPC (기본 VPC 빼고)"     'Vpcs'                           ec2 describe-vpcs --filters Name=is-default,Values=false

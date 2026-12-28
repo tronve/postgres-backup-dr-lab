@@ -21,7 +21,7 @@ IMAGE=$(terraform -chdir=ecr output -raw repository_url)
 aws eks update-kubeconfig --profile deploy --name "$CLUSTER" --alias orders-aws >/dev/null
 k get nodes -L topology.kubernetes.io/zone
 
-step "2/7 네임스페이스와 RDS 인증서"
+step "2/7 네임스페이스, RDS 인증서, DB로 나가는 길 막기"
 curl -fsS -o "$tmp/ca.crt" "https://truststore.pki.rds.amazonaws.com/$AWS_REGION/$AWS_REGION-bundle.pem"
 for ns in drimflow dbtools; do
   k create namespace "$ns" --dry-run=client -o yaml | k apply -f -
@@ -29,6 +29,8 @@ for ns in drimflow dbtools; do
   k label namespace "$ns" pod-security.kubernetes.io/enforce=restricted --overwrite
   k -n "$ns" create configmap rds-ca --from-file="$tmp/ca.crt" --dry-run=client -o yaml | k apply -f -
 done
+
+k apply -f db-only-app.yaml
 
 step "3/7 앱이 쓸 DB 계정"
 sed "s|__DB_HOST__|$DB_HOST|" psql.yaml | k apply -f -

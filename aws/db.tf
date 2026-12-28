@@ -31,5 +31,10 @@ resource "aws_db_instance" "main" {
   db_subnet_group_name   = aws_db_subnet_group.main.name
   vpc_security_group_ids = [aws_security_group.db.id]
 
+  parameter_group_name            = aws_db_parameter_group.main.name
+  enabled_cloudwatch_logs_exports = ["postgresql"]
+
   skip_final_snapshot = true
+
+  depends_on = [aws_cloudwatch_log_group.db]
 }

@@ -68,14 +68,23 @@ resource "aws_eks_cluster" "main" {
     support_type = "STANDARD"
   }
 
-  depends_on = [aws_iam_role_policy_attachment.cluster]
+  # 클러스터에 들어온 모든 명령의 기록(누가, 무엇을, 허락됐는지)
+  enabled_cluster_log_types = ["audit"]
+
+  depends_on = [
+    aws_cloudwatch_log_group.cluster,
+    aws_iam_role_policy_attachment.cluster,
+  ]
 }
 
 # 네트워크 규칙(NetworkPolicy)을 실제로 지키게 한다. EKS는 이 설정을 켜지 않으면 규칙을 받아만 두고 막지 않는다
 resource "aws_eks_addon" "vpc_cni" {
-  cluster_name                = aws_eks_cluster.main.name
-  addon_name                  = "vpc-cni"
-  configuration_values        = jsonencode({ enableNetworkPolicy = "true" })
+  cluster_name = aws_eks_cluster.main.name
+  addon_name   = "vpc-cni"
+  configuration_values = jsonencode({
+    enableNetworkPolicy = "true"
+    nodeAgent           = { enablePolicyEventLogs = "true" } # 막은 접속을 서버의 로그에 남긴다
+  })
   resolve_conflicts_on_create = "OVERWRITE"
   resolve_conflicts_on_update = "OVERWRITE"
 }

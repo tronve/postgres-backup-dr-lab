@@ -66,7 +66,7 @@ try "DB 포트에 닿기" "$DB_REACHED"
 # shellcheck disable=SC2016  # $는 파드 안에서 풀린다
 stolen() { in_app 'printf "%s\n" "$DB_PASSWORD"' | in_visitor 'IFS= read -r PGPASSWORD; export PGPASSWORD PGCONNECT_TIMEOUT=5; [ "$(psql -U drimflow -XAtc "select count(*) >= 0 from drimflow.execution")" = t ]'; }
 try "훔친 비밀번호로 DB에 들어가 주문 읽기" "$(passes stolen)"
-log "열린 길: $TRIED가지 중 $OPEN가지"
+log "열린 길: ${TRIED}가지 중 ${OPEN}가지"
 
 # ---------- 방금 한 일이 기록에 남았는지 ----------
 EXECS=0 LOGINS=0
@@ -88,7 +88,8 @@ for node in $(k get nodes -o jsonpath='{.items[*].metadata.name}'); do
   k get --raw "/api/v1/nodes/$node/proxy/logs/aws-routed-eni/network-policy-agent.log" > "$tmp/agent" 2>/dev/null || continue
   DENIED=$((DENIED + $(python3 drill-tools.py denied "$tmp/agent" "$STARTED" "$APP_IP" "$VISITOR_IP")))
 done
-log "기록에 남은 것:$([ "$KEPT" != 0 ] || echo ' (클러스터와 DB의 기록을 모으는 곳이 아직 없음)')"
+[ "$KEPT" != 0 ] || log "클러스터와 DB의 기록을 모으는 곳이 아직 없음"
+log "기록에 남은 것:"
 log "  앱 안에서 명령을 실행한 기록 ${EXECS}건 (클러스터 감사 기록)"
 log "  옆 파드가 DB에 접속한 기록 ${LOGINS}건 (DB 접속 기록, 길이 막혔으면 0이 맞음)"
 log "  막힌 접속의 기록 ${DENIED}건 (서버의 네트워크 규칙 기록)"
